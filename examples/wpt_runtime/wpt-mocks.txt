@@ -1,0 +1,2 @@
+# Default WPT mocks loaded in order. Remove an entry when native implementation is available.
+wpt-mock-location.js

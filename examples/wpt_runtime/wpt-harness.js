@@ -217,17 +217,6 @@
     G.add_start_callback = function (cb) {};
   }
 
-  // structured clone fallback
-  if (typeof G.structured_clone !== "function") {
-    G.structured_clone = function (v) {
-      try {
-        return JSON.parse(JSON.stringify(v));
-      } catch (e) {
-        return v;
-      }
-    };
-  }
-
   // Fetch config hints
   try {
     if (typeof fetch !== "undefined") {

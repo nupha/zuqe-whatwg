@@ -61,6 +61,9 @@ struct Args {
     /// Enable GC stress (debug + gc_generations builds) to catch young/old GC issues.
     #[arg(long, default_value_t = false)]
     gc_stress: bool,
+    /// Load a mock JS file into the JS context (repeatable, in order).
+    #[arg(long = "mock")]
+    mocks: Vec<PathBuf>,
     #[arg(required = true)]
     inputs: Vec<PathBuf>,
 }
@@ -146,30 +149,18 @@ async fn fetch_source(http: &reqwest::Client, url: &url::Url) -> Option<String> 
     resp.text().await.ok()
 }
 
-/// Expose `location` plus the `__wptClientUrl`/`__wptClientOrigin` fallbacks
-/// that `fetch` uses for same-origin checks and the default referrer.
-fn location_setup_script(doc_url: &url::Url) -> String {
+/// Generate a script that applies the document location via the location mock.
+/// The mock must be loaded first and expose globalThis.__wpt_mocks.location.set.
+fn location_apply_script(doc_url: &url::Url) -> String {
     let href = escape_js_string(doc_url.as_str());
-    let origin = escape_js_string(&doc_url.origin().ascii_serialization());
-    let protocol = format!("{}:", doc_url.scheme());
-    let host = escape_js_string(doc_url.host_str().unwrap_or(""));
-    let port = doc_url.port().map(|p| p.to_string()).unwrap_or_default();
-    let pathname = escape_js_string(doc_url.path());
-    let search = doc_url
-        .query()
-        .map(|q| escape_js_string(&format!("?{q}")))
-        .unwrap_or_default();
     format!(
         r#"(function(){{
   var G = globalThis;
-  G.location = {{
-    href: "{href}", origin: "{origin}", protocol: "{protocol}",
-    host: "{host}", hostname: "{host}", port: "{port}",
-    pathname: "{pathname}", search: "{search}", hash: "",
-    toString: function() {{ return this.href; }}
-  }};
-  G.__wptClientUrl = "{href}";
-  G.__wptClientOrigin = "{origin}";
+  var api = G.__wpt_mocks && G.__wpt_mocks.location;
+  if (!api || typeof api.set !== "function") {{
+    throw new Error("wpt location mock not loaded");
+  }}
+  api.set("{href}");
 }})();
 "#
     )
@@ -354,6 +345,7 @@ async fn run_wpt_file(
     server: &str,
     timeout: Duration,
     gc_stress: bool,
+    mocks: &[PathBuf],
 ) -> (u32, u32, Vec<String>) {
     let doc_url = test_document_url(file, root, server);
     // Prefer the server's copy: wptserve performs `.sub.` substitutions
@@ -434,10 +426,44 @@ async fn run_wpt_file(
         if let Err(e) = eval_script_at(&mut cx, &st, "<wpt-harness>", Some(&doc_url)) {
             return Err(format!("Failed to load wpt-harness.js: {e}"));
         }
+
+        // Load default mocks from manifest, then user-provided mocks.
+        let manifest = std::path::PathBuf::from("wpt-mocks.txt");
+        if manifest.exists() {
+            let text = std::fs::read_to_string(&manifest)
+                .map_err(|e| format!("failed to read wpt-mocks.txt: {e}"))?;
+            let base = manifest
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            for raw in text.lines() {
+                let line = raw.split('#').next().unwrap_or("").trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let p = {
+                    let pb = std::path::PathBuf::from(line);
+                    if pb.is_absolute() { pb } else { base.join(pb) }
+                };
+                let code = std::fs::read_to_string(&p)
+                    .map_err(|e| format!("failed to load mock {}: {e}", p.display()))?;
+                let name = p.to_string_lossy().to_string();
+                eval_script_at(&mut cx, &code, &name, Some(&doc_url))
+                    .map_err(|e| format!("mock {}: {e}", name))?;
+            }
+        }
+        for m in mocks {
+            let code = std::fs::read_to_string(m)
+                .map_err(|e| format!("failed to load mock {}: {e}", m.display()))?;
+            let name = m.to_string_lossy().to_string();
+            eval_script_at(&mut cx, &code, &name, Some(&doc_url))
+                .map_err(|e| format!("mock {}: {e}", name))?;
+        }
+
         eval_script_at(&mut cx, testharness, "<testharness>", Some(&doc_url))
             .map_err(|e| format!("testharness: {e}"))?;
         let _ = eval_script_at(&mut cx, "if(typeof __wpt_hook2_fallback==='function'){try{__wpt_hook2_fallback();}catch(e){}}", "<wpt-hook2-fallback>", Some(&doc_url));
-        eval_script_at(&mut cx, &location_setup_script(&doc_url), "<wpt-location>", Some(&doc_url))
+        eval_script_at(&mut cx, &location_apply_script(&doc_url), "<wpt-location>", Some(&doc_url))
             .map_err(|e| format!("location: {e}"))?;
         // The WPT TLS fixtures use a self-signed certificate.
         eval_script(
@@ -699,6 +725,7 @@ async fn run(args: Args) -> ExitCode {
             &args.server,
             timeout,
             args.gc_stress,
+            &args.mocks,
         ))
         .catch_unwind();
         let (p, f, fails) = match run.await {
