@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright (c) 2026 John Ray <996351336@qq.com>
 
-use std::time::Instant;
+use std::{io::Write, time::Instant};
 
 use zuqe::{CallContext, FieldDef, JSResult, JSValue, Object, ScopedContext};
 
@@ -14,6 +14,16 @@ use crate::{
 #[inline(always)]
 fn console_println(msg: String) {
     crate::state::print_output(msg.into());
+}
+
+fn safe_eprintln(msg: &str) {
+    let stderr = std::io::stderr();
+    let mut out = stderr.lock();
+    if let Err(e) = writeln!(out, "{msg}") {
+        if e.kind() != std::io::ErrorKind::BrokenPipe {
+            // Avoid panicking on closed output streams.
+        }
+    }
 }
 
 /// Format a value for `console.log`/... output. Top-level strings are printed
@@ -55,7 +65,7 @@ fn js_console_print(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 
     if magic == 4 {
         // error
-        eprintln!("{}", out);
+        safe_eprintln(&out);
     } else {
         console_println(out);
     }
@@ -77,7 +87,7 @@ fn js_console_assert(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             out.push_str(&colorize(js_inspect(ctx, cc.arg(i)), Color::RedFg));
         }
 
-        eprintln!("{}", out);
+        safe_eprintln(&out);
     }
 
     Ok(JSValue::UNDEFINED)

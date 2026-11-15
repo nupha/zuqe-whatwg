@@ -9,7 +9,9 @@
 //! a context without a second user-state slot. [`install_output_sink`] lets the
 //! host route `console` output through its REPL/MCP-aware writer.
 
-use std::{borrow::Cow, cell::Cell, collections::HashMap, sync::OnceLock, time::Instant};
+use std::{
+    borrow::Cow, cell::Cell, collections::HashMap, io::Write, sync::OnceLock, time::Instant,
+};
 
 use zuqe::{
     JSValue, ScopedContext,
@@ -125,6 +127,14 @@ pub fn install_output_sink(sink: OutputSink) {
 pub(crate) fn print_output(msg: Cow<'_, str>) {
     match OUTPUT_SINK.get() {
         Some(sink) => sink(msg),
-        None => println!("{msg}"),
+        None => {
+            let stdout = std::io::stdout();
+            let mut out = stdout.lock();
+            if let Err(e) = writeln!(out, "{msg}") {
+                if e.kind() != std::io::ErrorKind::BrokenPipe {
+                    // Avoid panicking on closed output streams.
+                }
+            }
+        }
     }
 }
