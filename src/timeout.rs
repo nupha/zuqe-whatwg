@@ -252,7 +252,13 @@ fn clear_timer(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 /// Register a one-shot timer that invokes the JS callable `callback` after
 /// `ms` milliseconds, reusing the runtime timer queue. Used by
 /// `AbortSignal.timeout()` and host helpers such as `Aike.sleep`.
-pub fn register_timer_once(ctx: &mut ScopedContext, callback: JSValue, ms: u64) -> Result<(), i32> {
+///
+/// Returns the timer id, which can be passed to [`cancel_timer`].
+pub fn register_timer_once(
+    ctx: &mut ScopedContext,
+    callback: JSValue,
+    ms: u64,
+) -> Result<u32, i32> {
     let callback = callback.ensure_callable(ctx)?;
     let deadline = Instant::now() + Duration::from_millis(ms);
     let id = next_timer_id(ctx);
@@ -277,7 +283,17 @@ pub fn register_timer_once(ctx: &mut ScopedContext, callback: JSValue, ms: u64) 
         start_timer_task(ctx);
     }
 
-    Ok(())
+    Ok(id)
+}
+
+/// Cancel a timer previously registered with [`register_timer_once`] or by
+/// `setTimeout`/`setInterval`. A no-op if the timer already fired or was
+/// cleared.
+pub fn cancel_timer(ctx: &mut ScopedContext, id: u32) {
+    let s = &mut WhatwgState::of(ctx).timers;
+    if let Some(pos) = s.entries.iter().position(|e| e.id == id) {
+        s.entries.remove(pos);
+    }
 }
 
 const MAGIC_SET_TIMEOUT: i16 = 0;

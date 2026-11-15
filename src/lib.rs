@@ -32,7 +32,7 @@ pub use dom::make_dom_exception;
 pub use state::{
     OutputSink, StateAccessor, WhatwgState, install_output_sink, install_state_accessor,
 };
-pub use timeout::register_timer_once;
+pub use timeout::{cancel_timer, register_timer_once};
 pub use url::{new_url, url_arg_to_str};
 
 use zuqe::{NativeObject, Object, ScopedContext};
@@ -72,7 +72,6 @@ pub fn init_whatwg(ctx: &mut ScopedContext, mut global: Object) -> Result<(), i3
     console::init_console(ctx, &mut global)?;
     timeout::init_timeout(ctx, global)?;
     microtask::init_microtask(ctx, global)?;
-    abort::init_abort_signal_statics(ctx, &mut global)?;
     stream::init_readable_stream_statics(ctx, &mut global)?;
     url::init_url(ctx, &mut global)?;
     fetch::init_fetch(ctx, global)?;

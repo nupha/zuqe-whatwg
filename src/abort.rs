@@ -336,7 +336,7 @@ fn js_signal_static_abort(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
 
     new_signal(ctx, inner)
 }
-///
+
 /// Returns a non-aborted signal that aborts with a "TimeoutError"
 /// DOMException after `milliseconds`. The signal is kept alive for the
 /// duration by the timer callback's GC-traced binding data (spec: a strong
@@ -353,7 +353,7 @@ fn js_signal_static_timeout(ctx: &mut ScopedContext, cc: CallContext) -> JSResul
         0,
         Box::new([signal_val]),
     )?;
-    crate::timeout::register_timer_once(ctx, fire_fn.into(), ms)?;
+    let _ = crate::timeout::register_timer_once(ctx, fire_fn.into(), ms)?;
 
     Ok(signal_val)
 }
@@ -653,12 +653,22 @@ const CLASS_SIGNAL_PROTO: &[FieldDef] = &[
     ),
 ];
 
+const CLASS_SIGNAL_STATIC: &[FieldDef] = &[
+    FieldDef::FUNC_ENUM("abort", 1, js_signal_static_abort, 0),
+    FieldDef::FUNC_ENUM("timeout", 1, js_signal_static_timeout, 0),
+    FieldDef::FUNC_ENUM("any", 1, js_signal_static_any, 0),
+];
+
 def_native_object!(
     "AbortSignal",
     JSAbortSignal,
     AbortSignalPayload,
     CLASS_SIGNAL_PROTO,
-    Some(ClassCtorDef::new(js_signal_constructor, 0, true).expose_to_global())
+    Some(
+        ClassCtorDef::new(js_signal_constructor, 0, true)
+            .entries(CLASS_SIGNAL_STATIC)
+            .expose_to_global()
+    )
 );
 
 // ===========================================================================
@@ -797,38 +807,3 @@ pub(crate) fn make_default_signal(ctx: &mut ScopedContext) -> JSResult {
     new_signal(ctx, inner)
 }
 
-pub fn init_abort_signal_statics(ctx: &mut ScopedContext, global: &mut Object) -> Result<(), i32> {
-    // Register AbortSignal.abort() static method
-    let abort_fn =
-        ctx.create_native_function(zuqe::Callback::Func(js_signal_static_abort), "abort", 1, 0)?;
-
-    // Get the AbortSignal constructor from global
-    let ctor_val = global.get_property_str(ctx, "AbortSignal")?;
-    if let Some(mut ctor) = ctor_val.as_object() {
-        ctor.define_property_value_str(ctx, "abort", abort_fn.into(), zuqe::JS_PROP_C_W_E)?;
-    }
-
-    // Register AbortSignal.timeout() static method
-    let timeout_fn = ctx.create_native_function(
-        zuqe::Callback::Func(js_signal_static_timeout),
-        "timeout",
-        1,
-        0,
-    )?;
-
-    let ctor_val = global.get_property_str(ctx, "AbortSignal")?;
-    if let Some(mut ctor) = ctor_val.as_object() {
-        ctor.define_property_value_str(ctx, "timeout", timeout_fn.into(), zuqe::JS_PROP_C_W_E)?;
-    }
-
-    // Register AbortSignal.any() static method
-    let any_fn =
-        ctx.create_native_function(zuqe::Callback::Func(js_signal_static_any), "any", 1, 0)?;
-
-    let ctor_val = global.get_property_str(ctx, "AbortSignal")?;
-    if let Some(mut ctor) = ctor_val.as_object() {
-        ctor.define_property_value_str(ctx, "any", any_fn.into(), zuqe::JS_PROP_C_W_E)?;
-    }
-
-    Ok(())
-}
