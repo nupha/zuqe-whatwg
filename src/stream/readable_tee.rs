@@ -330,7 +330,7 @@ pub(crate) fn js_readable_stream_tee(ctx: &mut ScopedContext, cc: CallContext) -
     let mut stream = JSReadableStream::from_value(this)
         .ok_or_else(|| ctx.throw_type_error("not a ReadableStream"))?;
 
-    let mut reader = stream.acquire_reader(ctx, false)?;
+    let mut reader = stream.acquire_reader(ctx)?;
 
     // `tee` returns the two branch streams directly.
     let branches = reader.tee(ctx)?;

@@ -86,7 +86,7 @@ pub(super) fn js_readable_stream_pipe_to(ctx: &mut ScopedContext, cc: CallContex
     // the native API instead of the JS-layer `getReader`.
     let mut this_stream = JSReadableStream::from_value(this)
         .ok_or_else(|| ctx.throw_type_error("pipeTo: this must be a ReadableStream"))?;
-    let reader = this_stream.acquire_reader(ctx, false)?;
+    let reader = this_stream.acquire_reader(ctx)?;
 
     // `signal` is undefined (no signal) or a validated AbortSignal (checked
     // above); hand the driver the native handle.
@@ -863,7 +863,7 @@ pub(super) fn js_readable_stream_pipe_through(
     })?;
     let writer = writable_stream.acquire_writer(ctx)?;
 
-    let reader = this_stream.acquire_reader(ctx, false)?;
+    let reader = this_stream.acquire_reader(ctx)?;
     run_pipe_driver(
         ctx,
         reader,

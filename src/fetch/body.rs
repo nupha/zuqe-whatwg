@@ -251,7 +251,7 @@ pub(crate) fn drain_body(
         }
         BodySource::Stream(stream) => {
             let mut s = stream;
-            let reader = s.acquire_reader(ctx, false)?;
+            let reader = s.acquire_reader(ctx)?;
             reader.drain(ctx, result_slot, raw_err, BODY_TIMEOUT)?;
             Ok(promise.into())
         }

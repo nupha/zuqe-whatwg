@@ -703,7 +703,7 @@ fn js_response_body(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         // A consumed body stays non-null but its getReader() must reject:
         // build an empty stream and lock it.
         let mut s = JSReadableStream::from_bytes(ctx, Vec::new())?;
-        s.acquire_reader(ctx, false)?;
+        s.acquire_reader(ctx)?;
         s
     } else {
         // A constructor-supplied stream IS the body — expose it directly.
@@ -733,7 +733,7 @@ fn js_response_body(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             None => {
                 // No source: body stays non-null but getReader() must reject.
                 let mut s = JSReadableStream::from_bytes(ctx, Vec::new())?;
-                s.acquire_reader(ctx, false)?;
+                s.acquire_reader(ctx)?;
                 s
             }
         }
@@ -826,7 +826,7 @@ fn js_response_body_as(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
                     // This closure returns a tuple (can't `?`); on a live
                     // cached body the lock won't fail, but if it does, drop
                     // the error rather than failing the consumer.
-                    if s.acquire_reader(ctx, false).is_err() {
+                    if s.acquire_reader(ctx).is_err() {
                         let exc = ctx.take_exception();
                         #[cfg(debug_assertions)]
                         crate::helpers::print_exc(ctx, exc);
@@ -962,7 +962,7 @@ fn js_response_clone(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         };
 
         if let Some(mut stream) = source {
-            let mut reader = stream.acquire_reader(ctx, false)?;
+            let mut reader = stream.acquire_reader(ctx)?;
             let b = reader.tee(ctx)?;
             // The tee owns the source now, so this response must not also build
             // a body from the underlying response/buffer.

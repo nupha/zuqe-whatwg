@@ -9,7 +9,7 @@ use std::{
 
 use zuqe::{
     CallContext, ClassCtorDef, ErrorKind, Exception, FieldDef, GcBind, JSResult, JSValue,
-    JobGcTrace, JobState, ScopedContext, WriteBarrier, WriteBarrierVec,
+    JobGcTrace, JobState, NativeObject, ScopedContext, WriteBarrier, WriteBarrierVec,
     builtins::{
         promise::{Promise, PromiseResultSlot, PromiseState},
         typed_array::TypedArray,
@@ -465,22 +465,36 @@ fn byob_fill_view(
     transfer_view(ctx, view, n as u32)
 }
 
-/// Get the `&ReaderPayload` attached to a `ReadableStreamDefaultReader` value.
+/// Get the `&ReaderPayload` attached to a reader value — either reader class,
+/// since both carry the same payload and share their method implementations.
+pub(crate) fn reader_payload_of(val: &JSValue) -> Option<&ReaderPayload> {
+    JSReadableStreamDefaultReader::payload_of(val)
+        .or_else(|| JSReadableStreamBYOBReader::payload_of(val))
+}
+
+/// Get the `&mut ReaderPayload` attached to a reader value — either reader class.
+pub(crate) fn reader_payload_mut_of(val: &mut JSValue) -> Option<&mut ReaderPayload> {
+    if JSReadableStreamDefaultReader::payload_of(val).is_some() {
+        JSReadableStreamDefaultReader::payload_mut_of(val)
+    } else {
+        JSReadableStreamBYOBReader::payload_mut_of(val)
+    }
+}
+
+/// Get the `&ReaderPayload` attached to a reader value.
 pub(crate) fn get_read_payload<'a>(
     ctx: &mut ScopedContext,
     this: &'a JSValue,
 ) -> Result<&'a ReaderPayload, i32> {
-    JSReadableStreamDefaultReader::payload_of(this)
-        .ok_or_else(|| ctx.throw_type_error("not a ReadableStreamDefaultReader"))
+    reader_payload_of(this).ok_or_else(|| ctx.throw_type_error("not a reader"))
 }
 
-/// Get the `&mut ReaderPayload` attached to a `ReadableStreamDefaultReader` value.
+/// Get the `&mut ReaderPayload` attached to a reader value.
 pub(crate) fn get_read_payload_mut<'a>(
     ctx: &mut ScopedContext,
     this: &'a mut JSValue,
 ) -> Result<&'a mut ReaderPayload, i32> {
-    JSReadableStreamDefaultReader::payload_mut_of(this)
-        .ok_or_else(|| ctx.throw_type_error("not a ReadableStreamDefaultReader"))
+    reader_payload_mut_of(this).ok_or_else(|| ctx.throw_type_error("not a reader"))
 }
 
 const READER_PROTO: &[FieldDef] = &[
@@ -501,7 +515,7 @@ fn js_reader_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let stream_val = cc.arg(0);
     let mut stream = JSReadableStream::try_from(stream_val)
         .map_err(|_| ctx.throw_type_error("stream must be a ReadableStream"))?;
-    let reader = stream.acquire_reader(ctx, false)?;
+    let reader = stream.acquire_reader(ctx)?;
     Ok(reader.into())
 }
 
@@ -513,10 +527,45 @@ def_native_object!(
     Some(ClassCtorDef::new(js_reader_constructor, 0, false).expose_to_global())
 );
 
+/// `new ReadableStreamBYOBReader(stream)` — validates the stream is a byte
+/// stream (WHATWG SetUpReadableStreamBYOBReader step 2), then acquires a BYOB
+/// reader.
+fn js_byob_reader_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
+    let stream_val = cc.arg(0);
+    let mut stream = JSReadableStream::try_from(stream_val)
+        .map_err(|_| ctx.throw_type_error("stream must be a ReadableStream"))?;
+    let reader = stream.acquire_byob_reader(ctx)?;
+    Ok(reader.into())
+}
+
+/// The BYOB reader has no entries of its own: `read`/`cancel`/`releaseLock`/
+/// `closed` are inherited from `ReadableStreamDefaultReader.prototype` (both
+/// readers share `ReaderPayload` and its method bodies).
+const BYOB_READER_PROTO: &[FieldDef] = &[FieldDef::STR(
+    "[Symbol.toStringTag]",
+    "ReadableStreamBYOBReader",
+    zuqe::JS_PROP_CONFIGURABLE,
+)];
+
+def_native_object!(
+    "ReadableStreamBYOBReader",
+    JSReadableStreamBYOBReader,
+    ReaderPayload,
+    BYOB_READER_PROTO,
+    Some(ClassCtorDef::new(js_byob_reader_constructor, 1, false).expose_to_global()),
+    extends: JSReadableStreamDefaultReader::class_id
+);
+
 /// `def_native_object!` generates no `GcBind`, but the payload's
 /// `WriteBarrier<Option<…>>` slot needs one: the edge is owner → this object
 /// node, identical to `Object`'s, so delegate.
 impl GcBind for JSReadableStreamDefaultReader {
+    fn bind_node(&self, ctx: &ScopedContext, owner: std::ptr::NonNull<zuqe::gc_lite::GcHead>) {
+        GcBind::bind_node(self.as_object(), ctx, owner)
+    }
+}
+
+impl GcBind for JSReadableStreamBYOBReader {
     fn bind_node(&self, ctx: &ScopedContext, owner: std::ptr::NonNull<zuqe::gc_lite::GcHead>) {
         GcBind::bind_node(self.as_object(), ctx, owner)
     }

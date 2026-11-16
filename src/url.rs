@@ -622,50 +622,24 @@ const CLASS_URL_PROTO: &[FieldDef] = &[
     FieldDef::STR("[Symbol.toStringTag]", "URL", zuqe::JS_PROP_CONFIGURABLE),
 ];
 
+/// Static methods on the `URL` constructor. They back the WHATWG object-URL
+/// store used by `fetch('blob:...')`.
+const CLASS_URL_STATIC: &[FieldDef] = &[
+    FieldDef::FUNC_ENUM("createObjectURL", 1, js_url_create_object_url, 0),
+    FieldDef::FUNC_ENUM("revokeObjectURL", 1, js_url_revoke_object_url, 0),
+];
+
 def_native_object!(
     "URL",
     JSURL,
     UrlPayload,
     CLASS_URL_PROTO,
-    Some(ClassCtorDef::new(js_url_constructor, 2, true).expose_to_global())
+    Some(
+        ClassCtorDef::new(js_url_constructor, 2, true)
+            .entries(CLASS_URL_STATIC)
+            .expose_to_global()
+    )
 );
-
-// ===========================================================================
-// Registration: URL static methods (createObjectURL / revokeObjectURL)
-// ===========================================================================
-
-/// Mount `URL.createObjectURL` / `URL.revokeObjectURL` as static methods on the
-/// global `URL` constructor. These back the WHATWG object-URL store used by
-/// `fetch('blob:...')`.
-pub fn init_url(ctx: &mut ScopedContext, global: &mut Object) -> Result<(), i32> {
-    let create_fn = ctx.create_native_function(
-        zuqe::Callback::Func(js_url_create_object_url),
-        "createObjectURL",
-        1,
-        0,
-    )?;
-    let revoke_fn = ctx.create_native_function(
-        zuqe::Callback::Func(js_url_revoke_object_url),
-        "revokeObjectURL",
-        1,
-        0,
-    )?;
-    if let Some(mut ctor) = global.get_property_str(ctx, "URL")?.as_object() {
-        ctor.define_property_value_str(
-            ctx,
-            "createObjectURL",
-            create_fn.into(),
-            zuqe::JS_PROP_C_W_E,
-        )?;
-        ctor.define_property_value_str(
-            ctx,
-            "revokeObjectURL",
-            revoke_fn.into(),
-            zuqe::JS_PROP_C_W_E,
-        )?;
-    }
-    Ok(())
-}
 
 // ===========================================================================
 // Registration: URLSearchParams

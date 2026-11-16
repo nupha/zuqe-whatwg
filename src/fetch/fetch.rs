@@ -1388,7 +1388,7 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 
             let drain_slot = PromiseResultSlot::<Result<Vec<u8>, String>>::new();
             let raw_err = Rc::new(RefCell::new(None::<JSValue>));
-            let reader = s.acquire_reader(ctx, false)?;
+            let reader = s.acquire_reader(ctx)?;
             reader.drain(ctx, drain_slot.clone(), raw_err.clone(), BODY_TIMEOUT)?;
 
             // The job may run over several turns, so the request and the

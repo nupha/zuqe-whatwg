@@ -735,7 +735,7 @@ fn js_req_body(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             let mut s = JSReadableStream::from_bytes(ctx, Vec::new())?;
             // Lock the stream so a later getReader() throws (Fetch spec: a
             // consumed request body still exposes a disturbed ReadableStream).
-            s.acquire_reader(ctx, false)?;
+            s.acquire_reader(ctx)?;
             p.cached_body.set(ctx, owner, Some(s));
             // The guard slot records the request→stream barrier itself.
             return Ok(JSValue::from(p.cached_body.get().expect("just set")));

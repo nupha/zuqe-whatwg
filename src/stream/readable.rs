@@ -27,7 +27,10 @@ use crate::{
     state::WhatwgState,
     stream::{
         extract_high_water_mark,
-        reader::{JSReadableStreamDefaultReader, ReaderPayload},
+        reader::{
+            JSReadableStreamBYOBReader, JSReadableStreamDefaultReader, ReaderPayload,
+            reader_payload_mut_of,
+        },
     },
 };
 
@@ -45,7 +48,9 @@ pub(crate) struct ReadableStreamPayload {
     #[gc(skip)]
     pub(crate) state: RsState,
     pub(crate) stored_error: WriteBarrier<JSValue>,
-    pub(crate) reader: WriteBarrier<Option<JSReadableStreamDefaultReader>>,
+    /// The lock holder: a `ReadableStreamDefaultReader` or
+    /// `ReadableStreamBYOBReader` instance (two classes, one payload).
+    pub(crate) reader: WriteBarrier<Option<Object>>,
     pub(crate) controller: WriteBarrier<Option<JSValue>>,
     /// Set once read() is called. Unlike the reader lock this is never
     /// cleared by releaseLock(), so a used stream stays unusable as a body.
@@ -203,19 +208,15 @@ impl ReadableStreamPayload {
 }
 
 impl JSReadableStream {
-    /// Lock this stream by acquiring a reader. Creates a default (or BYOB)
-    /// reader bound to this stream and stores it in the stream's `reader`
-    /// field. Returns the reader as a JSValue. Errors with TypeError if the
-    /// stream is already locked.
+    /// Lock this stream and create its reader: a `ReadableStreamBYOBReader`
+    /// when `byob`, otherwise a `ReadableStreamDefaultReader`. Errors with
+    /// TypeError if the stream is already locked.
     ///
-    /// Shared by `getReader()` and the internal "lock the body so a later
-    /// getReader() throws" operations (e.g. after text()/json()/bytes()
-    /// consumed the body), so the lock semantics live in exactly one place.
-    pub(crate) fn acquire_reader(
-        &mut self,
-        ctx: &mut ScopedContext,
-        byob: bool,
-    ) -> Result<JSReadableStreamDefaultReader, i32> {
+    /// Shared by `getReader()`, both reader constructors and the internal "lock
+    /// the body so a later getReader() throws" operations (e.g. after
+    /// text()/json()/bytes() consumed the body), so the lock semantics live in
+    /// exactly one place.
+    fn lock_with_reader(&mut self, ctx: &mut ScopedContext, byob: bool) -> Result<Object, i32> {
         let handle = *self;
 
         let sp = self
@@ -229,9 +230,9 @@ impl JSReadableStream {
         // WHATWG SetUpReadableStreamBYOBReader step 2: if the stream's
         // controller is not a ReadableByteStreamController, throw TypeError.
         if byob && !sp.is_byte_stream {
-            return Err(ctx.throw_type_error(
-                "getReader can only be used on byte streams when mode is \"byob\"",
-            ));
+            return Err(
+                ctx.throw_type_error("a BYOB reader requires a ReadableStream with type \"bytes\"")
+            );
         }
 
         let mut closed_promise = Promise::create(ctx)?.0;
@@ -244,63 +245,57 @@ impl JSReadableStream {
             }
             RsState::Readable => {}
         }
-        let mut reader = JSReadableStreamDefaultReader::new_instance(
-            ctx,
-            JSValue::UNDEFINED,
-            ReaderPayload {
-                stream: Some(handle),
-                closed_promise: WriteBarrier::new(Some(closed_promise)),
-                byob,
-                owner: None,
-            },
-        )?;
+        let payload = ReaderPayload {
+            stream: Some(handle),
+            closed_promise: WriteBarrier::new(Some(closed_promise)),
+            byob,
+            owner: None,
+        };
+        let reader = if byob {
+            Object::from(JSReadableStreamBYOBReader::new_instance(
+                ctx,
+                JSValue::UNDEFINED,
+                payload,
+            )?)
+        } else {
+            Object::from(JSReadableStreamDefaultReader::new_instance(
+                ctx,
+                JSValue::UNDEFINED,
+                payload,
+            )?)
+        };
         // Self-handle for the write barrier in `release_lock`.
-        let reader_val = JSValue::from(reader);
-        if let Some(rp) = reader.payload_mut() {
-            rp.owner = Some(reader_val);
+        let mut reader_val = JSValue::from(reader);
+        let self_handle = reader_val;
+        if let Some(rp) = reader_payload_mut_of(&mut reader_val) {
+            rp.owner = Some(self_handle);
         }
         // The guard slot records the barrier.
         sp.reader.set(ctx, JSValue::from(handle), Some(reader));
-
-        // WHATWG: ReadableStreamBYOBReader.prototype.constructor must point to
-        // the global ReadableStreamBYOBReader constructor.  Instances created by
-        // getReader({mode:'byob'}) are JSReadableStreamDefaultReader (unified
-        // class), so their prototype chain's .constructor resolves to
-        // ReadableStreamDefaultReader.  Patch the instance-level `constructor`
-        // property so that tests which do `new X.constructor(stream)` invoke the
-        // correct BYOB constructor (which validates is_byte_stream).
-        if byob {
-            // WHATWG: the BYOB reader is a separate class. Our unified
-            // implementation uses JSReadableStreamDefaultReader for both, so
-            // we patch the prototype chain so `instanceof ReadableStreamBYOBReader`
-            // works correctly.
-            if let Ok(byob_ctor) = ctx
-                .global_obj()
-                .get_property_str(ctx, "ReadableStreamBYOBReader")
-            {
-                let rv = JSValue::from(reader);
-                // Set the constructor property on the instance.
-                if let Some(mut obj) = rv.as_object() {
-                    let _ = obj.define_property_value_str(
-                        ctx,
-                        "constructor",
-                        byob_ctor,
-                        zuqe::JS_PROP_C_W_E,
-                    );
-                }
-                // Set prototype: reader.__proto__ = ReadableStreamBYOBReader.prototype
-                if let Some(byob_proto) = byob_ctor
-                    .get_property_str(ctx, "prototype")
-                    .ok()
-                    .and_then(|p| p.as_object())
-                    && let Some(mut obj) = rv.as_object()
-                {
-                    let _ = obj.set_prototype(ctx, JSValue::from(byob_proto));
-                }
-            }
-        }
-
         Ok(reader)
+    }
+
+    /// Acquire the stream's default reader — the lock `getReader()`,
+    /// `new ReadableStreamDefaultReader()` and every internal body-consuming
+    /// operation take.
+    pub(crate) fn acquire_reader(
+        &mut self,
+        ctx: &mut ScopedContext,
+    ) -> Result<JSReadableStreamDefaultReader, i32> {
+        let reader = self.lock_with_reader(ctx, false)?;
+        JSReadableStreamDefaultReader::try_from(reader)
+            .map_err(|_| ctx.throw_internal_error("reader is not a ReadableStreamDefaultReader"))
+    }
+
+    /// Acquire the stream's BYOB reader (`getReader({mode: 'byob'})` /
+    /// `new ReadableStreamBYOBReader()`).
+    pub(crate) fn acquire_byob_reader(
+        &mut self,
+        ctx: &mut ScopedContext,
+    ) -> Result<JSReadableStreamBYOBReader, i32> {
+        let reader = self.lock_with_reader(ctx, true)?;
+        JSReadableStreamBYOBReader::try_from(reader)
+            .map_err(|_| ctx.throw_internal_error("reader is not a ReadableStreamBYOBReader"))
     }
 }
 
@@ -331,12 +326,24 @@ const READABLE_STREAM_PROTO: &[FieldDef] = &[
     ),
 ];
 
+/// Static `ReadableStream.from(asyncIterable)`.
+const READABLE_STREAM_STATIC: &[FieldDef] = &[FieldDef::FUNC_ENUM(
+    "from",
+    1,
+    js_readable_stream_from_static,
+    0,
+)];
+
 def_native_object!(
     "ReadableStream",
     JSReadableStream,
     ReadableStreamPayload,
     READABLE_STREAM_PROTO,
-    Some(ClassCtorDef::new(js_readable_stream_constructor, 1, false).expose_to_global())
+    Some(
+        ClassCtorDef::new(js_readable_stream_constructor, 1, false)
+            .entries(READABLE_STREAM_STATIC)
+            .expose_to_global()
+    )
 );
 
 // `def_native_object!` generates no `GcBind`, but `WriteBarrier<Option<…>>`
@@ -689,8 +696,12 @@ fn js_readable_stream_get_reader(ctx: &mut ScopedContext, cc: CallContext) -> JS
         }
     };
 
-    let reader = stream.acquire_reader(ctx, byob)?;
-    Ok(JSValue::from(reader))
+    let reader = if byob {
+        JSValue::from(stream.acquire_byob_reader(ctx)?)
+    } else {
+        JSValue::from(stream.acquire_reader(ctx)?)
+    };
+    Ok(reader)
 }
 
 fn js_readable_stream_cancel(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
@@ -1129,7 +1140,7 @@ fn create_stream_async_iterator(
         let owner = *stream_val;
         if let Some(sp) = JSReadableStream::payload_mut_of(&mut this) {
             // The guard slot records the barrier.
-            sp.reader.set(ctx, owner, Some(reader));
+            sp.reader.set(ctx, owner, Some(*reader.as_object()));
         }
         reader_val
     };
@@ -1614,7 +1625,7 @@ impl JSReadableStream {
                 Self::from_text(ctx, text)
             }
             BodySource::Stream(mut stream) => {
-                let reader_obj = stream.acquire_reader(ctx, false)?;
+                let reader_obj = stream.acquire_reader(ctx)?;
                 let p = reader_obj
                     .payload()
                     .ok_or_else(|| ctx.throw_type_error("not a ReadableStreamDefaultReader"))?;
@@ -1793,80 +1804,6 @@ fn start_channel_stream_poller(ctx: &mut ScopedContext) {
         },
         (),
     );
-}
-
-// ============================================================================
-// Registration
-// ============================================================================
-
-/// `new ReadableStreamBYOBReader(stream)` — validates the stream is a byte
-/// stream (WHATWG SetUpReadableStreamBYOBReader step 2), then acquires a BYOB
-/// reader.
-fn js_readable_stream_byob_reader_static(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let stream_val = cc.arg(0);
-    let mut stream = JSReadableStream::try_from(stream_val)
-        .map_err(|_| ctx.throw_type_error("stream must be a ReadableStream"))?;
-    {
-        let sp = stream
-            .payload()
-            .ok_or_else(|| ctx.throw_type_error("not a ReadableStream"))?;
-        if !sp.is_byte_stream {
-            return Err(ctx.throw_type_error(
-                "ReadableStreamBYOBReader requires a ReadableStream with type \"bytes\"",
-            ));
-        }
-    }
-    let reader = stream.acquire_reader(ctx, true)?;
-    Ok(JSValue::from(reader))
-}
-
-/// Register the static `ReadableStream.from()` method on the global constructor.
-pub fn init_readable_stream_statics(
-    ctx: &mut ScopedContext,
-    global: &mut Object,
-) -> Result<(), i32> {
-    let from_fn = ctx.create_native_function(
-        zuqe::Callback::Func(js_readable_stream_from_static),
-        "from",
-        1,
-        0,
-    )?;
-    let ctor_val = global.get_property_str(ctx, "ReadableStream")?;
-    if let Some(mut ctor) = ctor_val.as_object() {
-        ctor.define_property_value_str(ctx, "from", from_fn.into(), zuqe::JS_PROP_C_W_E)?;
-    }
-
-    // Expose ReadableStreamBYOBReader as a proper constructor on the global object.
-    let empty_proto = ctx.create_base_object()?;
-    let byob_ctor = ctx.create_constructor(
-        "ReadableStreamBYOBReader",
-        js_readable_stream_byob_reader_static,
-        1,
-        empty_proto,
-        0,
-        false,
-    )?;
-    global.define_property_value_str(
-        ctx,
-        "ReadableStreamBYOBReader",
-        JSValue::from(byob_ctor),
-        zuqe::JS_PROP_C_W_E,
-    )?;
-
-    // Set up prototype chain: ReadableStreamBYOBReader.prototype
-    // inherits from ReadableStreamDefaultReader.prototype so that
-    // BYOB readers get read()/cancel()/releaseLock()/closed.
-    if let Ok(byob_proto) = byob_ctor.get_property_str(ctx, "prototype")
-        && let Some(default_ctor) = global
-            .get_property_str(ctx, "ReadableStreamDefaultReader")
-            .ok()
-        && let Some(default_proto) = default_ctor.get_property_str(ctx, "prototype").ok()
-        && let Some(mut bp) = byob_proto.as_object()
-    {
-        let _ = bp.set_prototype(ctx, default_proto);
-    }
-
-    Ok(())
 }
 
 #[cfg(all(test, debug_assertions))]

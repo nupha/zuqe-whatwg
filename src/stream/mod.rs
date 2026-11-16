@@ -30,11 +30,11 @@ pub(crate) use {
 };
 
 pub use {
-    readable::{JSReadableStream, init_readable_stream_statics},
+    readable::JSReadableStream,
     readable_byob_request::JSReadableStreamBYOBRequest,
     readable_controller_byte::JSReadableByteStreamController,
     readable_controller_default::JSReadableStreamDefaultController,
-    reader::JSReadableStreamDefaultReader,
+    reader::{JSReadableStreamBYOBReader, JSReadableStreamDefaultReader},
     transform::JSTransformStream,
     transform_controller::JSTransformStreamDefaultController,
     writable::JSWritableStream,
@@ -323,7 +323,7 @@ pub(super) fn notify_peer_closed(
         }
     };
 
-    if let Some(rp) = JSReadableStreamDefaultReader::payload_mut_of(&mut pv) {
+    if let Some(rp) = reader::reader_payload_mut_of(&mut pv) {
         // The guard slot holds the promise; settle a `get()` copy (settle
         // mutates through the handle, so the copy is equivalent).
         if let Some(mut cp) = rp.closed_promise.get() {

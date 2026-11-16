@@ -49,6 +49,7 @@ pub fn init_whatwg(ctx: &mut ScopedContext, mut global: Object) -> Result<(), i3
         url::JSURLSearchParams::class_id(),
         stream::JSReadableStream::class_id(),
         stream::JSReadableStreamDefaultReader::class_id(),
+        stream::JSReadableStreamBYOBReader::class_id(),
         stream::JSReadableStreamDefaultController::class_id(),
         stream::JSReadableByteStreamController::class_id(),
         stream::JSReadableStreamBYOBRequest::class_id(),
@@ -72,8 +73,6 @@ pub fn init_whatwg(ctx: &mut ScopedContext, mut global: Object) -> Result<(), i3
     console::init_console(ctx, &mut global)?;
     timeout::init_timeout(ctx, global)?;
     microtask::init_microtask(ctx, global)?;
-    stream::init_readable_stream_statics(ctx, &mut global)?;
-    url::init_url(ctx, &mut global)?;
     fetch::init_fetch(ctx, global)?;
     base64::init_encoding(ctx, global)?;
     structured_clone::init_structured_clone(ctx, global)?;
