@@ -260,7 +260,12 @@ impl ReaderPayload {
             if let Some(view) = byob_view
                 && let Some(pending) = cp.pending_pull_intos()
             {
-                let element_size = view.byte_length() as u32;
+                let byte_capacity = view.byte_length() as u32;
+                let element_size = if view.length() > 0 {
+                    (view.byte_length() / view.length()) as u32
+                } else {
+                    1
+                };
                 // Read byteOffset and buffer.byteLength via JS property access.
                 let view_jv = JSValue::from(view);
                 let byte_offset = view_jv
@@ -300,16 +305,12 @@ impl ReaderPayload {
                         promise: WriteBarrier::new(promise),
                         bytes_filled: 0,
                         element_size,
+                        byte_capacity,
                         byte_offset,
                         buffer_byte_length,
                         byob_request: WriteBarrier::new(br),
                         reader_type: super::readable_controller::ReaderType::Byob,
-                        minimum_fill: min
-                            * if view.length() > 0 {
-                                (view.byte_length() / view.length()) as u32
-                            } else {
-                                1
-                            },
+                        minimum_fill: min * element_size,
                     },
                 );
                 cp.call_pull(ctx)?;

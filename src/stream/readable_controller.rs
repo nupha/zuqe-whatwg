@@ -38,7 +38,10 @@ pub(crate) struct PullIntoDescriptor {
     /// The promise itself, used for rejection (direct settle is fine there).
     pub(crate) promise: WriteBarrier<Promise>,
     pub(crate) bytes_filled: u32,
+    /// TypedArray element size in bytes (WHATWG elementSize).
     pub(crate) element_size: u32,
+    /// Byte capacity of the BYOB view region (WHATWG view byteLength).
+    pub(crate) byte_capacity: u32,
     /// Original byte offset of the view into its ArrayBuffer.
     pub(crate) byte_offset: u32,
     /// Byte length of the underlying ArrayBuffer (set once at creation).
@@ -327,7 +330,7 @@ impl ReadableControllerPayload {
                 ));
             }
             let bytes_u = bytes as u32;
-            if first.bytes_filled + bytes_u > first.element_size {
+            if first.bytes_filled + bytes_u > first.byte_capacity {
                 return Err(
                     ctx.throw_range_error("respond() would overflow the BYOB request byte length")
                 );
@@ -473,7 +476,7 @@ impl ReadableControllerPayload {
             ));
         }
         // WHATWG step 9: bytesFilled + viewByteLength > byteLength
-        if first.bytes_filled + new_byte_length as u32 > first.element_size {
+        if first.bytes_filled + new_byte_length as u32 > first.byte_capacity {
             return Err(ctx.throw_range_error(
                 "respondWithNewView() view would exceed the BYOB request byte length",
             ));
@@ -652,7 +655,7 @@ impl ReadableControllerPayload {
                         }
                     }
                     match descs.first() {
-                        Some(d) => d.element_size - d.bytes_filled,
+                        Some(d) => d.byte_capacity - d.bytes_filled,
                         None => break,
                     }
                 };
@@ -676,8 +679,8 @@ impl ReadableControllerPayload {
                 desc.bytes_filled += copy_len;
                 src_offset += copy_len;
 
-                if desc.bytes_filled == desc.element_size {
-                    let n = desc.element_size;
+                if desc.bytes_filled >= desc.minimum_fill {
+                    let n = desc.bytes_filled;
                     let resolve_fn = desc.resolve_fn.get();
                     held.push(ctx, resolve_fn);
                     // Commit: hand back a view over the transferred buffer.
@@ -845,6 +848,7 @@ impl ReadableControllerPayload {
                         promise: WriteBarrier::new(promise),
                         bytes_filled: 0,
                         element_size: 1,
+                        byte_capacity: aacs,
                         byte_offset: 0,
                         buffer_byte_length: aacs,
                         byob_request: WriteBarrier::new(None),
@@ -1308,15 +1312,39 @@ impl ReadableControllerPayload {
                     self.close_requested.set(true);
                     return Ok(());
                 }
-                // 3. If pendingPullIntos not empty: check alignment.
+                // 3. If pendingPullIntos not empty: check alignment, then settle
+                //    pending reads with an empty/done result before closing.
                 if !pending_pull_intos.borrow().is_empty() {
-                    let first = &pending_pull_intos.borrow()[0];
-                    if first.bytes_filled % first.element_size != 0 {
+                    let (bytes_filled, element_size) = {
+                        let pending = pending_pull_intos.borrow();
+                        let first = pending.first().unwrap();
+                        (first.bytes_filled, first.element_size)
+                    };
+                    if bytes_filled % element_size != 0 {
                         let e =
                             ctx.throw_type_error("bytesFilled is not a multiple of elementSize");
                         let e_val = ctx.take_exception().to_value(ctx);
                         self.error(ctx, e_val)?;
                         return Err(e);
+                    }
+
+                    self.clear_byob_request();
+                    let descs: Vec<_> = {
+                        let mut p = pending_pull_intos.borrow_mut();
+                        let mut v = Vec::new();
+                        while !p.is_empty() {
+                            v.push(p.remove(0));
+                        }
+                        v
+                    };
+                    for desc in descs {
+                        // Return the transferred buffer (covering bytesFilled) with done=true.
+                        let filled =
+                            super::reader::transfer_view(ctx, desc.view.get(), desc.bytes_filled)?;
+                        let result = make_iterator_result(ctx, filled, true)?;
+                        desc.resolve_fn
+                            .get()
+                            .call(ctx, JSValue::UNDEFINED, &[result])?;
                     }
                 }
                 // 4. ClearAlgorithms + ReadableStreamClose
@@ -1442,7 +1470,8 @@ impl ReadableControllerPayload {
                         resolve_fn: WriteBarrier::new(resolve_funcs[0]),
                         promise: WriteBarrier::new(promise),
                         bytes_filled: 0,
-                        element_size: aacs,
+                        element_size: 1,
+                        byte_capacity: aacs,
                         byte_offset: 0,
                         buffer_byte_length: aacs,
                         byob_request: WriteBarrier::new(None),
@@ -1468,8 +1497,9 @@ impl ReadableControllerPayload {
                 // Copy the front descriptor's fields out under an immutable
                 // borrow: the container keeps it rooted while `subarray` /
                 // `new_instance` run JS (Rule 4).
-                let (view, bytes_filled, element_size) = match pending_pull_intos.borrow().first() {
-                    Some(d) => (d.view.get(), d.bytes_filled, d.element_size),
+                let (view, bytes_filled, byte_capacity) = match pending_pull_intos.borrow().first()
+                {
+                    Some(d) => (d.view.get(), d.bytes_filled, d.byte_capacity),
                     None => return Ok(JSValue::NULL),
                 };
                 // WHATWG ReadableByteStreamControllerGetBYOBRequest:
@@ -1486,7 +1516,7 @@ impl ReadableControllerPayload {
                         "subarray",
                         &[
                             JSValue::from(bytes_filled as i32),
-                            JSValue::from(element_size as i32),
+                            JSValue::from(byte_capacity as i32),
                         ],
                     )?
                 } else {
