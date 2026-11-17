@@ -709,8 +709,8 @@ fn js_ws_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let config = limits.config();
     let handshake_timeout = limits.handshake_timeout;
     let close_timeout = limits.close_timeout;
-    let max_buffered_amount = limits.max_buffered_amount;
     let (tx, mut rx) = mpsc::unbounded_channel::<WsCmd>();
+
     let payload = WebSocketPayload {
         url: final_url.to_string(),
         ready_state: ReadyState::Connecting,
@@ -970,15 +970,11 @@ fn js_setter(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         // `binaryType` takes only "blob"/"arraybuffer"; any other value is
         // silently ignored (WPT binaryType-wrong-value).
         WS_BINARY_TYPE => {
-            let s = cc
-                .arg(0)
-                .to_string(ctx)?
-                .content()
-                .encode_utf8(false)
-                .to_string();
-            if s == "blob" {
+            let s = cc.arg(0).to_string(ctx)?;
+            let s = s.content().encode_utf8(false);
+            if s.eq("blob") {
                 ws.binary_type_blob = true;
-            } else if s == "arraybuffer" {
+            } else if s.eq("arraybuffer") {
                 ws.binary_type_blob = false;
             }
         }
@@ -1004,7 +1000,7 @@ fn js_send(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     if cc.length() < 1 {
         return Err(ctx.throw_type_error("1 argument required"));
     }
-    let mut this = cc.this();
+    let this = cc.this();
     let data = cc.arg(0);
     let (state, tx, shared, max_buffered) = {
         let ws = get_ws(ctx, &this)?;
@@ -1211,12 +1207,7 @@ fn js_dispatch_event(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 const WS_PROTO: &[FieldDef] = &[
     FieldDef::GETSET_ENUM("url", Some(js_getter), None, WS_URL),
     FieldDef::GETSET_ENUM("readyState", Some(js_getter), None, WS_READY_STATE),
-    FieldDef::GETSET_ENUM(
-        "bufferedAmount",
-        Some(js_getter),
-        None,
-        WS_BUFFERED_AMOUNT,
-    ),
+    FieldDef::GETSET_ENUM("bufferedAmount", Some(js_getter), None, WS_BUFFERED_AMOUNT),
     FieldDef::GETSET_ENUM("extensions", Some(js_getter), None, WS_EXTENSIONS),
     FieldDef::GETSET_ENUM("protocol", Some(js_getter), None, WS_PROTOCOL),
     FieldDef::GETSET_ENUM(
@@ -1226,12 +1217,7 @@ const WS_PROTO: &[FieldDef] = &[
         WS_BINARY_TYPE,
     ),
     FieldDef::GETSET_ENUM("onopen", Some(js_getter), Some(js_setter), WS_ONOPEN),
-    FieldDef::GETSET_ENUM(
-        "onmessage",
-        Some(js_getter),
-        Some(js_setter),
-        WS_ONMESSAGE,
-    ),
+    FieldDef::GETSET_ENUM("onmessage", Some(js_getter), Some(js_setter), WS_ONMESSAGE),
     FieldDef::GETSET_ENUM("onerror", Some(js_getter), Some(js_setter), WS_ONERROR),
     FieldDef::GETSET_ENUM("onclose", Some(js_getter), Some(js_setter), WS_ONCLOSE),
     FieldDef::FUNC_ENUM("send", 1, js_send, 0),
