@@ -9,6 +9,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use futures_util::{SinkExt, StreamExt};
@@ -98,12 +99,68 @@ enum WsEvent {
     },
     MessageText(String),
     MessageBinary(Vec<u8>),
-    Error,
+    /// A failure, carrying a human-readable diagnostic for the `error` event.
+    Error(String),
     Close {
         was_clean: bool,
         code: u16,
         reason: String,
     },
+}
+
+/// Connection limits. `WebSocketConfig` is applied at handshake time; the
+/// queue and timeouts are enforced by this module.
+struct Limits {
+    /// Largest accepted (assembled) incoming message, in bytes.
+    max_message_size: usize,
+    /// Largest accepted single frame, in bytes.
+    max_frame_size: usize,
+    /// Bytes allowed in the outbound queue before `send()` fails the
+    /// connection instead of growing without bound.
+    max_buffered_amount: usize,
+    /// Handshake (TCP + TLS + upgrade) deadline.
+    handshake_timeout: Duration,
+    /// Close-handshake deadline: how long to wait for the peer's close frame
+    /// after we sent ours.
+    close_timeout: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            // Match tungstenite's defaults for the sizes it already enforces.
+            max_message_size: 64 << 20,
+            max_frame_size: 16 << 20,
+            max_buffered_amount: 8 << 20,
+            handshake_timeout: Duration::from_secs(30),
+            close_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+impl Limits {
+    fn config(&self) -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+        tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+            .max_message_size(Some(self.max_message_size))
+            .max_frame_size(Some(self.max_frame_size))
+    }
+}
+
+/// Render a tungstenite error as a diagnostic for the `error` event.
+///
+/// The interesting variants (protocol violations, capacity limits, TLS/IO
+/// failures) each have a `Display` that names the cause; the bare
+/// `ConnectionClosed`/`AlreadyClosed` cases do not reach here because the read
+/// loop treats them as an ordinary end of stream.
+fn format_ws_error(e: &tokio_tungstenite::tungstenite::Error) -> String {
+    use tokio_tungstenite::tungstenite::Error;
+    match e {
+        Error::Protocol(p) => format!("protocol error: {p}"),
+        Error::Capacity(c) => format!("message too large: {c}"),
+        Error::Utf8 => "invalid UTF-8 in a text message".to_string(),
+        Error::Io(io) => format!("I/O error: {io}"),
+        other => format!("connection error: {other}"),
+    }
 }
 
 enum WsCmd {
@@ -137,6 +194,7 @@ pub(crate) struct WebSocketPayload {
     send_tx: Option<mpsc::UnboundedSender<WsCmd>>,
     events: Arc<Mutex<VecDeque<WsEvent>>>,
     shared: Arc<Shared>,
+    limits: Limits,
     onopen: WriteBarrier<JSValue>,
     onmessage: WriteBarrier<JSValue>,
     onerror: WriteBarrier<JSValue>,
@@ -229,20 +287,38 @@ fn dispatch_event(ctx: &mut ScopedContext, target: JSValue, ev: zuqe::Object, ty
 }
 
 fn fire_simple(ctx: &mut ScopedContext, target: JSValue, type_: &str) {
+    fire_simple_with_message(ctx, target, type_, None);
+}
+
+/// Dispatch a simple event, optionally carrying a `message` (used by `error`,
+/// whose spec form is `ErrorEvent`-like and has no other payload).
+fn fire_simple_with_message(
+    ctx: &mut ScopedContext,
+    target: JSValue,
+    type_: &str,
+    message: Option<&str>,
+) {
     if let Ok(mut ev) = make_event(ctx, type_) {
         if ev.set_property_str(ctx, "target", target).is_err() {
             let _ = ctx.take_exception();
+        }
+        if let Some(msg) = message {
+            if let Ok(ms) = ctx.create_string_from_utf8(msg.as_bytes().to_vec()) {
+                if ev
+                    .set_property_str(ctx, "message", JSValue::make_string(ms))
+                    .is_err()
+                {
+                    let _ = ctx.take_exception();
+                }
+            } else {
+                let _ = ctx.take_exception();
+            }
         }
         dispatch_event(ctx, target, ev, type_);
     }
 }
 
-fn fire_message(
-    ctx: &mut ScopedContext,
-    target: JSValue,
-    data: JSValue,
-    origin: &str,
-) {
+fn fire_message(ctx: &mut ScopedContext, target: JSValue, data: JSValue, origin: &str) {
     match ctx.create_base_object() {
         Ok(mut ev) => {
             if let Ok(ts) = ctx.create_string_from_utf8(b"message".to_vec()) {
@@ -279,13 +355,7 @@ fn fire_message(
     }
 }
 
-fn fire_close(
-    ctx: &mut ScopedContext,
-    target: JSValue,
-    was_clean: bool,
-    code: u16,
-    reason: &str,
-) {
+fn fire_close(ctx: &mut ScopedContext, target: JSValue, was_clean: bool, code: u16, reason: &str) {
     match ctx.create_base_object() {
         Ok(mut ev) => {
             if let Ok(ts) = ctx.create_string_from_utf8(b"close".to_vec()) {
@@ -403,8 +473,8 @@ fn poll_ws(ctx: &mut ScopedContext, mut ws_val: JSValue) {
                 };
                 fire_message(ctx, ws_val, data, &origin);
             }
-            WsEvent::Error => {
-                fire_simple(ctx, ws_val, "error");
+            WsEvent::Error(diag) => {
+                fire_simple_with_message(ctx, ws_val, "error", Some(&diag));
             }
             WsEvent::Close {
                 was_clean,
@@ -635,6 +705,11 @@ fn js_ws_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         pending_sent: AtomicUsize::new(0),
         aborted: std::sync::atomic::AtomicBool::new(false),
     });
+    let limits = Limits::default();
+    let config = limits.config();
+    let handshake_timeout = limits.handshake_timeout;
+    let close_timeout = limits.close_timeout;
+    let max_buffered_amount = limits.max_buffered_amount;
     let (tx, mut rx) = mpsc::unbounded_channel::<WsCmd>();
     let payload = WebSocketPayload {
         url: final_url.to_string(),
@@ -645,6 +720,7 @@ fn js_ws_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         send_tx: Some(tx),
         events: events.clone(),
         shared: shared.clone(),
+        limits,
         onopen: WriteBarrier::new(JSValue::NULL),
         onmessage: WriteBarrier::new(JSValue::NULL),
         onerror: WriteBarrier::new(JSValue::NULL),
@@ -658,7 +734,15 @@ fn js_ws_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         // The requested address space cannot reach the loopback target, or the
         // connection is blocked as mixed content: fail asynchronously (error
         // then close, unclean).
-        events.lock().unwrap().push_back(WsEvent::Error);
+        let diag = if mixed_content {
+            "blocked as mixed content: an insecure ws: URL from a secure document"
+        } else {
+            "the requested target address space cannot reach the server"
+        };
+        events
+            .lock()
+            .unwrap()
+            .push_back(WsEvent::Error(diag.to_string()));
         events.lock().unwrap().push_back(WsEvent::Close {
             was_clean: false,
             code: 1006,
@@ -683,8 +767,12 @@ fn js_ws_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let evq = events.clone();
     let shared_task = shared.clone();
     tokio::spawn(async move {
+        // Every early exit reports why: `WsEvent::Error` carries the diagnostic
+        // and the caller turns it into the `close`/`error` events.
         let run = async {
-            let mut req = connect_url.into_client_request().map_err(|_| ())?;
+            let mut req = connect_url
+                .into_client_request()
+                .map_err(|e| format!("invalid WebSocket request: {e}"))?;
             // HTTP Basic authentication from the URL userinfo (WPT basic-auth).
             if !userinfo.is_empty() {
                 let encoded = base64::Engine::encode(
@@ -696,18 +784,23 @@ fn js_ws_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
                 }
             }
             if !protos.is_empty() {
-                let hv = HeaderValue::from_str(&protos.join(", ")).map_err(|_| ())?;
+                let hv = HeaderValue::from_str(&protos.join(", "))
+                    .map_err(|e| format!("invalid subprotocol header: {e}"))?;
                 req.headers_mut().insert("Sec-WebSocket-Protocol", hv);
             }
-            let (ws_stream, resp) = tokio_tungstenite::connect_async(req)
-                .await
-                .map_err(|_| ())?;
+            let (ws_stream, resp) = tokio::time::timeout(
+                handshake_timeout,
+                tokio_tungstenite::connect_async_with_config(req, Some(config), true),
+            )
+            .await
+            .map_err(|_| format!("handshake timed out after {}s", handshake_timeout.as_secs()))?
+            .map_err(|e| format!("handshake failed: {e}"))?;
             // `close()` was called while CONNECTING: the connection is already
             // failed (error + unclean close queued by js_close). Drop this
             // socket without reporting `open`, otherwise a later poll would
             // resurrect readyState to OPEN.
             if shared_task.aborted.load(Ordering::Acquire) {
-                return Ok::<(), ()>(());
+                return Ok::<(), String>(());
             }
             let selected = resp
                 .headers()
@@ -726,24 +819,32 @@ fn js_ws_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
                 extensions: exts,
             });
             let (mut write, mut read) = ws_stream.split();
+            // Set once we have sent our close frame: from then on the peer has
+            // `close_timeout` to answer before the connection is failed.
+            let mut close_deadline: Option<tokio::time::Instant> = None;
             loop {
                 tokio::select! {
                     cmd = rx.recv() => {
                         match cmd {
                             Some(WsCmd::SendText(s)) => {
                                 let n = s.len();
-                                if write.send(Message::Text(s.into())).await.is_err() { break; }
+                                if let Err(e) = write.send(Message::Text(s.into())).await {
+                                    return Err(format!("send failed: {e}"));
+                                }
                                 shared_task.pending_sent.fetch_add(n, Ordering::Relaxed);
                             }
                             Some(WsCmd::SendBinary(b)) => {
                                 let n = b.len();
-                                if write.send(Message::Binary(b.into())).await.is_err() { break; }
+                                if let Err(e) = write.send(Message::Binary(b.into())).await {
+                                    return Err(format!("send failed: {e}"));
+                                }
                                 shared_task.pending_sent.fetch_add(n, Ordering::Relaxed);
                             }
                             Some(WsCmd::Close(code, reason)) => {
                                 let frame = code.map(|c| tokio_tungstenite::tungstenite::protocol::CloseFrame { code: c.into(), reason: reason.into() });
                                 let _ = write.send(Message::Close(frame)).await;
-                                // continue reading until peer close or stream end
+                                close_deadline = Some(tokio::time::Instant::now() + close_timeout);
+                                // keep reading until the peer answers
                             }
                             None => break,
                         }
@@ -753,37 +854,50 @@ fn js_ws_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
                             Some(Ok(Message::Text(t))) => evq.lock().unwrap().push_back(WsEvent::MessageText(t.to_string())),
                             Some(Ok(Message::Binary(b))) => evq.lock().unwrap().push_back(WsEvent::MessageBinary(b.to_vec())),
                             Some(Ok(Message::Close(frame))) => {
+                                // A peer close is clean only when it carries a
+                                // status code; an empty close frame is 1005.
                                 let (code, reason) = if let Some(f) = frame {
                                     let c = match f.code { tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Invalid => 1005u16, other => u16::from(other) };
                                     (c, f.reason.to_string())
                                 } else { (1005, String::new()) };
                                 evq.lock().unwrap().push_back(WsEvent::Close { was_clean: true, code, reason });
-                                return Ok::<(), ()>(());
+                                return Ok(());
                             }
-                            Some(Ok(_)) => {}
-                            Some(Err(_)) => break,
+                            Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {
+                                // Control frames are answered by tungstenite.
+                            }
+                            Some(Ok(Message::Frame(_))) => {}
+                            Some(Err(e)) => return Err(format_ws_error(&e)),
                             None => break,
                         }
                     }
+                    _ = async {
+                        match close_deadline {
+                            Some(d) => tokio::time::sleep_until(d).await,
+                            // No deadline: park forever (never wins the select).
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        return Err(format!(
+                            "close handshake timed out after {}s",
+                            close_timeout.as_secs()
+                        ));
+                    }
                 }
             }
-            evq.lock().unwrap().push_back(WsEvent::Error);
-            evq.lock().unwrap().push_back(WsEvent::Close {
-                was_clean: false,
-                code: 1006,
-                reason: String::new(),
-            });
-            Ok::<(), ()>(())
+            Err("connection ended without a close frame".to_string())
         };
-        if run.await.is_err() && !shared_task.aborted.load(Ordering::Acquire) {
-            // Not aborted by `close()` — that path already queued error+close,
-            // so only an unimpeded failure reports the abnormal closure here.
-            evq.lock().unwrap().push_back(WsEvent::Error);
-            evq.lock().unwrap().push_back(WsEvent::Close {
-                was_clean: false,
-                code: 1006,
-                reason: String::new(),
-            });
+        if let Err(diag) = run.await {
+            // `close()` in CONNECTING already queued error+close with its own
+            // diagnostic; do not report a second time.
+            if !shared_task.aborted.load(Ordering::Acquire) {
+                evq.lock().unwrap().push_back(WsEvent::Error(diag));
+                evq.lock().unwrap().push_back(WsEvent::Close {
+                    was_clean: false,
+                    code: 1006,
+                    reason: String::new(),
+                });
+            }
         }
     });
 
@@ -905,9 +1019,14 @@ fn js_send(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     }
     let mut this = cc.this();
     let data = cc.arg(0);
-    let (state, tx, shared) = {
+    let (state, tx, shared, max_buffered) = {
         let ws = get_ws(ctx, &this)?;
-        (ws.ready_state, ws.send_tx.clone(), ws.shared.clone())
+        (
+            ws.ready_state,
+            ws.send_tx.clone(),
+            ws.shared.clone(),
+            ws.limits.max_buffered_amount,
+        )
     };
     if state == ReadyState::Connecting {
         return Err(throw_dom_exception(
@@ -916,49 +1035,69 @@ fn js_send(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             "The WebSocket is still in CONNECTING state.",
         ));
     }
-    if let Some(tx) = tx {
+
+    let enqueue = |events: &Arc<Mutex<VecDeque<WsEvent>>>, cmd: WsCmd, len: usize| {
+        // Queue one frame, counting its bytes against `bufferedAmount`. Once
+        // the outbound queue would exceed `max_buffered_amount` the connection
+        // is failed instead of letting the queue grow without bound.
+        let prev = shared.buffered_amount.fetch_add(len, Ordering::Relaxed);
+        if prev.saturating_add(len) > max_buffered {
+            shared.buffered_amount.fetch_sub(len, Ordering::Relaxed);
+            let mut q = events.lock().unwrap();
+            q.push_back(WsEvent::Error(format!(
+                "bufferedAmount exceeds the {max_buffered}-byte limit"
+            )));
+            q.push_back(WsEvent::Close {
+                was_clean: false,
+                code: 1006,
+                reason: String::new(),
+            });
+            return;
+        }
+        if let Some(t) = &tx {
+            let _ = t.send(cmd);
+        }
+    };
+
+    let events = match JSWebSocket::payload_of(&this) {
+        Some(ws) => ws.events.clone(),
+        None => return Ok(JSValue::UNDEFINED),
+    };
+    if tx.is_some() {
         if data.is_string() {
             let text = data
                 .to_string(ctx)?
                 .content()
                 .encode_utf8(false)
                 .to_string();
-            shared
-                .buffered_amount
-                .fetch_add(text.len(), Ordering::Relaxed);
-            let _ = tx.send(WsCmd::SendText(text));
+            let n = text.len();
+            enqueue(&events, WsCmd::SendText(text), n);
         } else if let Some(dv) = data.as_object_DataView() {
             let b = dv.payload().with_bytes(|b| b.to_vec());
-            shared.buffered_amount.fetch_add(b.len(), Ordering::Relaxed);
-            let _ = tx.send(WsCmd::SendBinary(b));
+            let n = b.len();
+            enqueue(&events, WsCmd::SendBinary(b), n);
         } else if let Some(bytes) = crate::blob::blob_bytes_of(&data) {
-            shared
-                .buffered_amount
-                .fetch_add(bytes.len(), Ordering::Relaxed);
-            let _ = tx.send(WsCmd::SendBinary(bytes.to_vec()));
+            let n = bytes.len();
+            enqueue(&events, WsCmd::SendBinary(bytes.to_vec()), n);
         } else if let Ok(mut ta) = zuqe::builtins::typed_array::TypedArray::try_from(data) {
             let b = ta.with_bytes_mut(|b| b.to_vec());
-            shared.buffered_amount.fetch_add(b.len(), Ordering::Relaxed);
-            let _ = tx.send(WsCmd::SendBinary(b));
-        } else if data.as_object_ArrayBuffer().is_some() {
-            if let Some(ab) = data.as_object_ArrayBuffer() {
-                let b = ab.payload().with_bytes(|s| s.to_vec());
-                shared.buffered_amount.fetch_add(b.len(), Ordering::Relaxed);
-                let _ = tx.send(WsCmd::SendBinary(b));
-            }
+            let n = b.len();
+            enqueue(&events, WsCmd::SendBinary(b), n);
+        } else if let Some(ab) = data.as_object_ArrayBuffer() {
+            let b = ab.payload().with_bytes(|s| s.to_vec());
+            let n = b.len();
+            enqueue(&events, WsCmd::SendBinary(b), n);
         } else {
             let text = data
                 .to_string(ctx)?
                 .content()
                 .encode_utf8(false)
                 .to_string();
-            shared
-                .buffered_amount
-                .fetch_add(text.len(), Ordering::Relaxed);
-            let _ = tx.send(WsCmd::SendText(text));
+            let n = text.len();
+            enqueue(&events, WsCmd::SendText(text), n);
         }
     }
-    let _ = &mut this;
+
     Ok(JSValue::UNDEFINED)
 }
 
@@ -1001,7 +1140,9 @@ fn js_close(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             ws.shared.aborted.store(true, Ordering::Release);
             ws.send_tx = None;
             // per spec: fail the websocket connection
-            ws.events.lock().unwrap().push_back(WsEvent::Error);
+            ws.events.lock().unwrap().push_back(WsEvent::Error(
+                "connection closed before the handshake completed".to_string(),
+            ));
             ws.events.lock().unwrap().push_back(WsEvent::Close {
                 was_clean: false,
                 code: 1006,
@@ -1037,21 +1178,11 @@ fn js_add_event_listener(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let owner = this;
     let ws = get_ws_mut(ctx, &mut this)?;
     // Registering the same function twice for the same type is a no-op.
-    if ws
-        .listeners
-        .iter()
-        .any(|l| l.type_name == t && l.cb == cb)
-    {
+    if ws.listeners.iter().any(|l| l.type_name == t && l.cb == cb) {
         return Ok(JSValue::UNDEFINED);
     }
-    ws.listeners.push(
-        ctx,
-        owner,
-        WsListener {
-            type_name: t,
-            cb,
-        },
-    );
+    ws.listeners
+        .push(ctx, owner, WsListener { type_name: t, cb });
     Ok(JSValue::UNDEFINED)
 }
 fn js_remove_event_listener(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
@@ -1071,13 +1202,9 @@ fn js_remove_event_listener(ctx: &mut ScopedContext, cc: CallContext) -> JSResul
     Ok(JSValue::UNDEFINED)
 }
 fn js_dispatch_event(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let mut ev = cc.arg(0);
+    let ev = cc.arg(0);
     let type_ = match ev.get_property_str(ctx, "type") {
-        Ok(t) if t.is_string() => t
-            .to_string(ctx)?
-            .content()
-            .encode_utf8(false)
-            .to_string(),
+        Ok(t) if t.is_string() => t.to_string(ctx)?.content().encode_utf8(false).to_string(),
         _ => return Ok(JSValue::from(false)),
     };
     if !matches!(type_.as_str(), "open" | "message" | "error" | "close") {
@@ -1153,6 +1280,7 @@ pub(crate) fn init_websocket(_ctx: &mut ScopedContext, _global: Object) -> Resul
 mod tests {
     use super::{is_http_token, ws_origin};
 
+    use std::time::Duration;
     use zuqe::{Context, EvalFlags, EvalName, EvalType, Runtime, RuntimeUserState, ScopedContext};
 
     #[derive(Default)]
@@ -1214,8 +1342,8 @@ mod tests {
         }
         // Separators, whitespace, controls and non-ASCII are rejected.
         for c in [
-            ' ', '\t', '\r', '\n', '"', '(', ')', ',', '/', ':', ';', '<', '=', '>', '?', '@',
-            '[', '\\', ']', '{', '}', 'é', '中', '\u{7f}',
+            ' ', '\t', '\r', '\n', '"', '(', ')', ',', '/', ':', ';', '<', '=', '>', '?', '@', '[',
+            '\\', ']', '{', '}', 'é', '中', '\u{7f}',
         ] {
             assert!(!is_http_token(c), "{c:?} must not be a token character");
         }
@@ -1223,7 +1351,10 @@ mod tests {
 
     #[test]
     fn message_origin_is_the_url_origin() {
-        assert_eq!(ws_origin("ws://example.com:8080/chat"), "ws://example.com:8080");
+        assert_eq!(
+            ws_origin("ws://example.com:8080/chat"),
+            "ws://example.com:8080"
+        );
         assert_eq!(ws_origin("wss://example.com/"), "wss://example.com");
         // An unparsable URL cannot happen through the constructor; stays empty.
         assert_eq!(ws_origin("not a url"), "");
@@ -1242,7 +1373,10 @@ mod tests {
             "#,
             |_cx, v| {
                 let s = v.to_string(_cx).map_err(|_| -1)?;
-                assert_eq!(s.content().encode_utf8(false).to_string(), "0,1,2,3,0,1,2,3");
+                assert_eq!(
+                    s.content().encode_utf8(false).to_string(),
+                    "0,1,2,3,0,1,2,3"
+                );
                 Ok(())
             },
         );
@@ -1365,5 +1499,94 @@ mod tests {
                 Ok(())
             },
         );
+    }
+
+    #[test]
+    fn limits_defaults_are_bounded() {
+        let l = super::Limits::default();
+        assert_eq!(l.max_message_size, 64 << 20);
+        assert_eq!(l.max_frame_size, 16 << 20);
+        assert!(l.max_buffered_amount > 0);
+        assert!(l.handshake_timeout > Duration::ZERO);
+        assert!(l.close_timeout > Duration::ZERO);
+        // The config carries the sizes through to tungstenite.
+        let cfg = l.config();
+        assert_eq!(cfg.max_message_size, Some(l.max_message_size));
+        assert_eq!(cfg.max_frame_size, Some(l.max_frame_size));
+    }
+
+    #[test]
+    fn connection_failure_reports_a_diagnostic() {
+        // Port 1 refuses connections, so the handshake fails promptly and the
+        // error event must carry a non-empty message naming the cause.
+        let rt_tokio = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let rt = rt_tokio.block_on(async {
+            crate::install_state_accessor(test_state);
+            let mut rt = Runtime::create_with(TestState::default()).expect("runtime");
+            let mut ctx: Context<'static> = rt
+                .create_context(ScopedContext::ECMA_CONTEXT_SETUP)
+                .expect("context");
+            ctx.with_root_scope(|mut cx| -> Result<String, i32> {
+                let global = cx.global_obj();
+                crate::init_whatwg(&mut cx, global)?;
+                cx.eval(
+                    br#"
+                    var ws = new WebSocket("ws://127.0.0.1:1/refused");
+                    globalThis.__err = "";
+                    globalThis.__closed = false;
+                    ws.onerror = function (e) { globalThis.__err = e.message || ""; };
+                    ws.onclose = function (e) {
+                      globalThis.__closed = true;
+                      globalThis.__code = e.code;
+                    };
+                    "#,
+                    &EvalName::Name("ws-err-setup".to_string()),
+                    EvalType::Global,
+                    EvalFlags::empty(),
+                )?;
+                Ok(String::new())
+            })?;
+            // Let the connection attempt fail and the poller deliver the events.
+            for _ in 0..200 {
+                let _ = rt.tick();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                let done = ctx.with_root_scope(|mut cx| -> Result<bool, i32> {
+                    Ok(cx
+                        .global_obj()
+                        .get_property_str(&mut cx, "__closed")
+                        .map(|v| v.as_bool().unwrap_or(false))
+                        .unwrap_or(false))
+                })?;
+                if done {
+                    break;
+                }
+            }
+            ctx.with_root_scope(|mut cx| -> Result<String, i32> {
+                let msg = cx.global_obj().get_property_str(&mut cx, "__err")?;
+                let code = cx.global_obj().get_property_str(&mut cx, "__code")?;
+                let text = msg
+                    .to_string(&mut cx)?
+                    .content()
+                    .encode_utf8(false)
+                    .to_string();
+                let c = code.to_number(&mut cx)?.to_i32();
+                Ok(format!("{text}|{c}"))
+            })
+        });
+
+        let out = rt.expect("evaluation");
+        let (msg, code) = out.split_once('|').expect("msg|code");
+        assert!(
+            !msg.is_empty(),
+            "the error event must carry a diagnostic, got empty"
+        );
+        assert!(
+            msg.contains("handshake") || msg.contains("error") || msg.contains("refused"),
+            "diagnostic should name the failure, got {msg:?}"
+        );
+        assert_eq!(code, "1006", "a failed connection closes abnormally");
     }
 }

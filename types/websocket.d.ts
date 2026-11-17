@@ -37,8 +37,15 @@ interface WebSocketMessageEvent extends WebSocketEvent {
   readonly origin: string;
 }
 
-/** Plain object dispatched for the `error` event. Carries no diagnostic. */
-interface WebSocketErrorEvent extends WebSocketEvent {}
+/** Plain object dispatched for the `error` event. */
+interface WebSocketErrorEvent extends WebSocketEvent {
+  /**
+   * Human-readable diagnostic. Empty for the spec's opaque `error` event, but
+   * this implementation always fills it in: the handshake failure, protocol
+   * error, capacity limit or I/O fault that ended the connection.
+   */
+  readonly message: string;
+}
 
 /** Plain object dispatched for the `close` event. */
 interface WebSocketCloseEvent extends WebSocketEvent {
@@ -158,6 +165,21 @@ type WebSocketProtocols = string | string[] | WebSocketOptions;
  *   `1005`.
  * - Binary messages arriving as blobs are created via `blob_from_bytes`
  *   with MIME type `""`.
+ *
+ * **Resource limits** (on by default; not exposed as JS options — the spec has
+ * no configuration surface for them)
+ *
+ * | Limit | Default | Behaviour when exceeded |
+ * | --- | --- | --- |
+ * | `max_message_size` | 64 MiB | connection fails, `code = 1006`, `error` message names the limit |
+ * | `max_frame_size` | 16 MiB | same |
+ * | outbound queue (`bufferedAmount`) | 8 MiB | `send()` does not enqueue; connection fails with `1006` and a `bufferedAmount exceeds …` diagnostic |
+ * | handshake timeout | 30 s | connection fails with `1006`, `error.message` reports the timeout |
+ * | close-handshake timeout | 10 s | after `close()` sends its frame, an unanswered peer close fails the connection with `1006` |
+ *
+ * There is deliberately **no idle timeout**: an idle but open connection stays
+ * open (the WPT `keeping-connection-open` expectation), and protocol-level
+ * pings are answered but not generated.
  */
 declare class WebSocket {
   /** The WebSocket ready state. `0` while connecting, `1` once open. */
