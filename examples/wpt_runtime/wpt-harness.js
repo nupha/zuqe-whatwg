@@ -35,6 +35,18 @@
     },
   };
 
+  // High-resolution timer shim (HTML `performance`). WPT tests such as
+  // websockets/Close-delayed.any.js use performance.now() to measure delays.
+  if (!G.performance) {
+    var perfOrigin = Date.now();
+    G.performance = {
+      timeOrigin: perfOrigin,
+      now: function () {
+        return Date.now() - perfOrigin;
+      },
+    };
+  }
+
   // EventTarget shim
   G.__wpt_listeners = G.__wpt_listeners || Object.create(null);
   if (typeof G.addEventListener !== "function") {

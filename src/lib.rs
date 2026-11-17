@@ -25,6 +25,7 @@ pub mod text_decoder;
 pub mod text_encoder;
 pub mod timeout;
 pub mod url;
+pub mod websocket;
 
 pub use abort::{is_abort_signal, signal_is_aborted, signal_notify, signal_reason};
 pub use crypto::get_buffer_source_bytes;
@@ -63,6 +64,7 @@ pub fn init_whatwg(ctx: &mut ScopedContext, mut global: Object) -> Result<(), i3
         blob::JSBlob::class_id(),
         form_data::JSFormData::class_id(),
         form_data::FormDataIterator::class_id(),
+        websocket::JSWebSocket::class_id(),
         crypto::JSCrypto::class_id(),
         crypto::JSCryptoSubtle::class_id(),
         crypto::JSCryptoKey::class_id(),
@@ -77,6 +79,7 @@ pub fn init_whatwg(ctx: &mut ScopedContext, mut global: Object) -> Result<(), i3
     base64::init_encoding(ctx, global)?;
     structured_clone::init_structured_clone(ctx, global)?;
     crypto::init_crypto(ctx, global)?;
+    websocket::init_websocket(ctx, global)?;
     #[cfg(feature = "fetch_cors_cookie")]
     cookie_store::install_cookie_store(ctx, global)?;
 
