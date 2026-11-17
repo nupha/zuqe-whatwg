@@ -905,111 +905,98 @@ fn js_ws_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     Ok(val)
 }
 
-fn js_url(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
+// Attribute ids for the shared getter/setter pair. Each `GETSET_ENUM` entry
+// carries its id as the `magic` argument, so one function serves every
+// attribute (same pattern as `url.rs`).
+const WS_URL: i16 = 0;
+const WS_READY_STATE: i16 = 1;
+const WS_BUFFERED_AMOUNT: i16 = 2;
+const WS_EXTENSIONS: i16 = 3;
+const WS_PROTOCOL: i16 = 4;
+const WS_BINARY_TYPE: i16 = 5;
+const WS_ONOPEN: i16 = 6;
+const WS_ONMESSAGE: i16 = 7;
+const WS_ONERROR: i16 = 8;
+const WS_ONCLOSE: i16 = 9;
+
+fn js_getter(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let this = cc.this();
-    let url = get_ws(ctx, &this)?.url.clone();
-    ctx.create_string_from_utf8(url.into_bytes())
-        .map(JSValue::make_string)
+    match cc.magic() as i16 {
+        WS_URL => {
+            let v = get_ws(ctx, &this)?.url.clone();
+            ctx.create_string_from_utf8(v.into_bytes())
+                .map(JSValue::make_string)
+        }
+        WS_READY_STATE => Ok(JSValue::from(get_ws(ctx, &this)?.ready_state as i32)),
+        WS_BUFFERED_AMOUNT => Ok(JSValue::from(
+            get_ws(ctx, &this)?
+                .shared
+                .buffered_amount
+                .load(Ordering::Relaxed) as f64,
+        )),
+        WS_EXTENSIONS => {
+            let v = get_ws(ctx, &this)?.extensions.clone();
+            ctx.create_string_from_utf8(v.into_bytes())
+                .map(JSValue::make_string)
+        }
+        WS_PROTOCOL => {
+            let v = get_ws(ctx, &this)?.protocol.clone();
+            ctx.create_string_from_utf8(v.into_bytes())
+                .map(JSValue::make_string)
+        }
+        WS_BINARY_TYPE => {
+            let s = if get_ws(ctx, &this)?.binary_type_blob {
+                "blob"
+            } else {
+                "arraybuffer"
+            };
+            ctx.create_string_from_utf8(s.as_bytes().to_vec())
+                .map(JSValue::make_string)
+        }
+        WS_ONOPEN => Ok(get_ws(ctx, &this)?.onopen.get()),
+        WS_ONMESSAGE => Ok(get_ws(ctx, &this)?.onmessage.get()),
+        WS_ONERROR => Ok(get_ws(ctx, &this)?.onerror.get()),
+        WS_ONCLOSE => Ok(get_ws(ctx, &this)?.onclose.get()),
+        _ => unreachable!(),
+    }
 }
-fn js_ready_state(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let this = cc.this();
-    Ok(JSValue::from(get_ws(ctx, &this)?.ready_state as i32))
-}
-fn js_buffered_amount(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let this = cc.this();
-    Ok(JSValue::from(
-        get_ws(ctx, &this)?
-            .shared
-            .buffered_amount
-            .load(Ordering::Relaxed) as f64,
-    ))
-}
-fn js_extensions(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let this = cc.this();
-    let v = get_ws(ctx, &this)?.extensions.clone();
-    ctx.create_string_from_utf8(v.into_bytes())
-        .map(JSValue::make_string)
-}
-fn js_protocol(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let this = cc.this();
-    let v = get_ws(ctx, &this)?.protocol.clone();
-    ctx.create_string_from_utf8(v.into_bytes())
-        .map(JSValue::make_string)
-}
-fn js_binary_type_get(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let this = cc.this();
-    let s = if get_ws(ctx, &this)?.binary_type_blob {
-        "blob"
-    } else {
-        "arraybuffer"
-    };
-    ctx.create_string_from_utf8(s.as_bytes().to_vec())
-        .map(JSValue::make_string)
-}
-fn js_binary_type_set(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let s = cc
-        .arg(0)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+
+fn js_setter(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
+    let magic = cc.magic() as i16;
     let mut this = cc.this();
     let owner = this;
     let ws = get_ws_mut(ctx, &mut this)?;
-    if s == "blob" {
-        ws.binary_type_blob = true;
-    } else if s == "arraybuffer" {
-        ws.binary_type_blob = false;
+    match magic {
+        // `binaryType` takes only "blob"/"arraybuffer"; any other value is
+        // silently ignored (WPT binaryType-wrong-value).
+        WS_BINARY_TYPE => {
+            let s = cc
+                .arg(0)
+                .to_string(ctx)?
+                .content()
+                .encode_utf8(false)
+                .to_string();
+            if s == "blob" {
+                ws.binary_type_blob = true;
+            } else if s == "arraybuffer" {
+                ws.binary_type_blob = false;
+            }
+        }
+        // The `on<type>` handler attributes are [TreatNonCallableAsNull]: a
+        // non-callable value clears the handler instead of throwing.
+        WS_ONOPEN | WS_ONMESSAGE | WS_ONERROR | WS_ONCLOSE => {
+            let cb = cc.arg(0);
+            let v = if cb.is_callable() { cb } else { JSValue::NULL };
+            match magic {
+                WS_ONOPEN => ws.onopen.set(ctx, owner, v),
+                WS_ONMESSAGE => ws.onmessage.set(ctx, owner, v),
+                WS_ONERROR => ws.onerror.set(ctx, owner, v),
+                _ => ws.onclose.set(ctx, owner, v),
+            }
+        }
+        // Read-only attributes have no setter in WS_PROTO.
+        _ => unreachable!(),
     }
-    let _ = owner;
-    Ok(JSValue::UNDEFINED)
-}
-fn js_onopen_get(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let this = cc.this();
-    Ok(get_ws(ctx, &this)?.onopen.get())
-}
-fn js_onopen_set(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let mut this = cc.this();
-    let cb = cc.arg(0);
-    let v = if cb.is_callable() { cb } else { JSValue::NULL };
-    let owner = this;
-    get_ws_mut(ctx, &mut this)?.onopen.set(ctx, owner, v);
-    Ok(JSValue::UNDEFINED)
-}
-fn js_onmessage_get(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let this = cc.this();
-    Ok(get_ws(ctx, &this)?.onmessage.get())
-}
-fn js_onmessage_set(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let mut this = cc.this();
-    let cb = cc.arg(0);
-    let v = if cb.is_callable() { cb } else { JSValue::NULL };
-    let owner = this;
-    get_ws_mut(ctx, &mut this)?.onmessage.set(ctx, owner, v);
-    Ok(JSValue::UNDEFINED)
-}
-fn js_onerror_get(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let this = cc.this();
-    Ok(get_ws(ctx, &this)?.onerror.get())
-}
-fn js_onerror_set(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let mut this = cc.this();
-    let cb = cc.arg(0);
-    let v = if cb.is_callable() { cb } else { JSValue::NULL };
-    let owner = this;
-    get_ws_mut(ctx, &mut this)?.onerror.set(ctx, owner, v);
-    Ok(JSValue::UNDEFINED)
-}
-fn js_onclose_get(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let this = cc.this();
-    Ok(get_ws(ctx, &this)?.onclose.get())
-}
-fn js_onclose_set(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let mut this = cc.this();
-    let cb = cc.arg(0);
-    let v = if cb.is_callable() { cb } else { JSValue::NULL };
-    let owner = this;
-    get_ws_mut(ctx, &mut this)?.onclose.set(ctx, owner, v);
     Ok(JSValue::UNDEFINED)
 }
 
@@ -1222,26 +1209,31 @@ fn js_dispatch_event(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 }
 
 const WS_PROTO: &[FieldDef] = &[
-    FieldDef::GETSET_ENUM("url", Some(js_url), None, 0),
-    FieldDef::GETSET_ENUM("readyState", Some(js_ready_state), None, 0),
-    FieldDef::GETSET_ENUM("bufferedAmount", Some(js_buffered_amount), None, 0),
-    FieldDef::GETSET_ENUM("extensions", Some(js_extensions), None, 0),
-    FieldDef::GETSET_ENUM("protocol", Some(js_protocol), None, 0),
+    FieldDef::GETSET_ENUM("url", Some(js_getter), None, WS_URL),
+    FieldDef::GETSET_ENUM("readyState", Some(js_getter), None, WS_READY_STATE),
+    FieldDef::GETSET_ENUM(
+        "bufferedAmount",
+        Some(js_getter),
+        None,
+        WS_BUFFERED_AMOUNT,
+    ),
+    FieldDef::GETSET_ENUM("extensions", Some(js_getter), None, WS_EXTENSIONS),
+    FieldDef::GETSET_ENUM("protocol", Some(js_getter), None, WS_PROTOCOL),
     FieldDef::GETSET_ENUM(
         "binaryType",
-        Some(js_binary_type_get),
-        Some(js_binary_type_set),
-        0,
+        Some(js_getter),
+        Some(js_setter),
+        WS_BINARY_TYPE,
     ),
-    FieldDef::GETSET_ENUM("onopen", Some(js_onopen_get), Some(js_onopen_set), 0),
+    FieldDef::GETSET_ENUM("onopen", Some(js_getter), Some(js_setter), WS_ONOPEN),
     FieldDef::GETSET_ENUM(
         "onmessage",
-        Some(js_onmessage_get),
-        Some(js_onmessage_set),
-        0,
+        Some(js_getter),
+        Some(js_setter),
+        WS_ONMESSAGE,
     ),
-    FieldDef::GETSET_ENUM("onerror", Some(js_onerror_get), Some(js_onerror_set), 0),
-    FieldDef::GETSET_ENUM("onclose", Some(js_onclose_get), Some(js_onclose_set), 0),
+    FieldDef::GETSET_ENUM("onerror", Some(js_getter), Some(js_setter), WS_ONERROR),
+    FieldDef::GETSET_ENUM("onclose", Some(js_getter), Some(js_setter), WS_ONCLOSE),
     FieldDef::FUNC_ENUM("send", 1, js_send, 0),
     FieldDef::FUNC_ENUM("close", 2, js_close, 0),
     FieldDef::FUNC_ENUM("addEventListener", 2, js_add_event_listener, 0),
