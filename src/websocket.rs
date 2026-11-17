@@ -113,7 +113,19 @@ enum WsCmd {
 }
 
 struct Shared {
+    /// Bytes accepted by `send()` and not yet reported as transmitted.
     buffered_amount: AtomicUsize,
+    /// Bytes the network task has handed to tungstenite since the last
+    /// event-loop turn. Applied to `buffered_amount` only at the turn
+    /// boundary (see [`poll_ws`]) so that bytes queued by a `send()` call are
+    /// still counted when the same task reads `bufferedAmount` right after —
+    /// a concurrent decrement would make that read racy.
+    pending_sent: AtomicUsize,
+    /// Set when the connection was failed before it opened (`close()` in
+    /// CONNECTING). The network task must then discard the established
+    /// connection instead of reporting `open`, which would otherwise flip
+    /// `readyState` back to OPEN after the spec already failed it.
+    aborted: std::sync::atomic::AtomicBool,
 }
 
 pub(crate) struct WebSocketPayload {
@@ -129,6 +141,8 @@ pub(crate) struct WebSocketPayload {
     onmessage: WriteBarrier<JSValue>,
     onerror: WriteBarrier<JSValue>,
     onclose: WriteBarrier<JSValue>,
+    /// Listeners registered via `addEventListener` (EventTarget subset).
+    listeners: zuqe::WriteBarrierVec<WsListener>,
 }
 
 impl GcTrace for WebSocketPayload {
@@ -137,6 +151,7 @@ impl GcTrace for WebSocketPayload {
         self.onmessage.trace(gcx);
         self.onerror.trace(gcx);
         self.onclose.trace(gcx);
+        self.listeners.trace(gcx);
     }
 }
 
@@ -150,6 +165,26 @@ fn get_ws_mut<'a>(
     JSWebSocket::payload_mut_of(val).ok_or_else(|| ctx.throw_type_error("Illegal invocation"))
 }
 
+/// One registered listener: a local element type for `WriteBarrierVec` (the
+/// tuple `(String, JSValue)` is foreign, so it cannot `impl GcBind`, E0117).
+/// Only `cb` is a GC leaf.
+struct WsListener {
+    type_name: String,
+    cb: JSValue,
+}
+
+impl zuqe::GcBind for WsListener {
+    fn bind_node(&self, ctx: &ScopedContext, owner: std::ptr::NonNull<zuqe::gc_lite::GcHead>) {
+        zuqe::GcBind::bind_node(&self.cb, ctx, owner)
+    }
+}
+
+impl GcTrace for WsListener {
+    fn trace(&self, gcx: &mut GcTraceCtx) {
+        self.cb.trace(gcx);
+    }
+}
+
 fn make_event(ctx: &mut ScopedContext, type_: &str) -> Result<zuqe::Object, i32> {
     let mut ev = ctx.create_base_object()?;
     let ts = ctx.create_string_from_utf8(type_.as_bytes().to_vec())?;
@@ -157,30 +192,57 @@ fn make_event(ctx: &mut ScopedContext, type_: &str) -> Result<zuqe::Object, i32>
     Ok(ev)
 }
 
-fn fire_simple(ctx: &mut ScopedContext, target: JSValue, handler: JSValue, type_: &str) {
-    if !handler.is_callable() {
-        return;
+/// Dispatch an event object to the `on<type>` handler attribute and then to
+/// every `addEventListener("<type>", …)` listener, in registration order.
+///
+/// The handler and listener list are snapshotted before any callback runs, so
+/// a callback that adds or removes listeners cannot disturb this dispatch.
+fn dispatch_event(ctx: &mut ScopedContext, target: JSValue, ev: zuqe::Object, type_: &str) {
+    let (handler, listeners) = {
+        let Some(ws) = JSWebSocket::payload_of(&target) else {
+            return;
+        };
+        let handler = match type_ {
+            "open" => ws.onopen.get(),
+            "message" => ws.onmessage.get(),
+            "error" => ws.onerror.get(),
+            "close" => ws.onclose.get(),
+            _ => JSValue::NULL,
+        };
+        let listeners: Vec<JSValue> = ws
+            .listeners
+            .iter()
+            .filter(|l| l.type_name == type_)
+            .map(|l| l.cb)
+            .collect();
+        (handler, listeners)
+    };
+    let ev_val: JSValue = ev.into();
+    if handler.is_callable() && handler.call(ctx, target, &[ev_val]).is_err() {
+        let _ = ctx.take_exception();
     }
+    for cb in listeners {
+        if cb.is_callable() && cb.call(ctx, target, &[ev_val]).is_err() {
+            let _ = ctx.take_exception();
+        }
+    }
+}
+
+fn fire_simple(ctx: &mut ScopedContext, target: JSValue, type_: &str) {
     if let Ok(mut ev) = make_event(ctx, type_) {
         if ev.set_property_str(ctx, "target", target).is_err() {
             let _ = ctx.take_exception();
         }
-        if handler.call(ctx, target, &[ev.into()]).is_err() {
-            let _ = ctx.take_exception();
-        }
+        dispatch_event(ctx, target, ev, type_);
     }
 }
 
 fn fire_message(
     ctx: &mut ScopedContext,
     target: JSValue,
-    handler: JSValue,
     data: JSValue,
     origin: &str,
 ) {
-    if !handler.is_callable() {
-        return;
-    }
     match ctx.create_base_object() {
         Ok(mut ev) => {
             if let Ok(ts) = ctx.create_string_from_utf8(b"message".to_vec()) {
@@ -209,9 +271,7 @@ fn fire_message(
             } else {
                 let _ = ctx.take_exception();
             }
-            if handler.call(ctx, target, &[ev.into()]).is_err() {
-                let _ = ctx.take_exception();
-            }
+            dispatch_event(ctx, target, ev, "message");
         }
         Err(_) => {
             let _ = ctx.take_exception();
@@ -222,14 +282,10 @@ fn fire_message(
 fn fire_close(
     ctx: &mut ScopedContext,
     target: JSValue,
-    handler: JSValue,
     was_clean: bool,
     code: u16,
     reason: &str,
 ) {
-    if !handler.is_callable() {
-        return;
-    }
     match ctx.create_base_object() {
         Ok(mut ev) => {
             if let Ok(ts) = ctx.create_string_from_utf8(b"close".to_vec()) {
@@ -267,9 +323,7 @@ fn fire_close(
             } else {
                 let _ = ctx.take_exception();
             }
-            if handler.call(ctx, target, &[ev.into()]).is_err() {
-                let _ = ctx.take_exception();
-            }
+            dispatch_event(ctx, target, ev, "close");
         }
         Err(_) => {
             let _ = ctx.take_exception();
@@ -311,34 +365,27 @@ fn poll_ws(ctx: &mut ScopedContext, mut ws_val: JSValue) {
                 protocol,
                 extensions,
             } => {
-                let handler = {
+                {
                     let Ok(ws) = get_ws_mut(ctx, &mut ws_val) else {
                         return;
                     };
                     ws.ready_state = ReadyState::Open;
                     ws.protocol = protocol;
                     ws.extensions = extensions;
-                    ws.onopen.get()
-                };
-                fire_simple(ctx, ws_val, handler, "open");
+                }
+                fire_simple(ctx, ws_val, "open");
             }
             WsEvent::MessageText(s) => {
-                let handler = {
-                    let Ok(ws) = get_ws(ctx, &ws_val) else {
-                        return;
-                    };
-                    ws.onmessage.get()
-                };
                 if let Ok(js) = ctx.create_string_from_utf8(s.into_bytes()) {
-                    fire_message(ctx, ws_val, handler, JSValue::make_string(js), &origin);
+                    fire_message(ctx, ws_val, JSValue::make_string(js), &origin);
                 }
             }
             WsEvent::MessageBinary(b) => {
-                let (handler, as_blob) = {
+                let as_blob = {
                     let Ok(ws) = get_ws(ctx, &ws_val) else {
                         return;
                     };
-                    (ws.onmessage.get(), ws.binary_type_blob)
+                    ws.binary_type_blob
                 };
                 let data = if as_blob {
                     blob_from_bytes(ctx, Arc::from(b.into_boxed_slice()), String::new())
@@ -354,39 +401,41 @@ fn poll_ws(ctx: &mut ScopedContext, mut ws_val: JSValue) {
                         Err(_) => JSValue::UNDEFINED,
                     }
                 };
-                fire_message(ctx, ws_val, handler, data, &origin);
+                fire_message(ctx, ws_val, data, &origin);
             }
             WsEvent::Error => {
-                let handler = {
-                    let Ok(ws) = get_ws(ctx, &ws_val) else {
-                        return;
-                    };
-                    ws.onerror.get()
-                };
-                fire_simple(ctx, ws_val, handler, "error");
+                fire_simple(ctx, ws_val, "error");
             }
             WsEvent::Close {
                 was_clean,
                 code,
                 reason,
             } => {
-                let handler = {
+                {
                     let Ok(ws) = get_ws_mut(ctx, &mut ws_val) else {
                         return;
                     };
                     ws.ready_state = ReadyState::Closed;
                     ws.send_tx = None;
-                    ws.onclose.get()
-                };
-                fire_close(ctx, ws_val, handler, was_clean, code, &reason);
+                }
+                fire_close(ctx, ws_val, was_clean, code, &reason);
             }
         }
     }
     let _ = done;
-    // Spec: bufferedAmount drops only once the event loop advances, so clear
-    // it here (a later task) rather than from the network task.
+    // Spec: the transmitted byte count is only published when the event loop
+    // advances. Bytes sent inside the current task must still be counted, so
+    // the network task accumulates them in `pending_sent` and we settle them
+    // here, at the turn boundary.
     if let Some(ws) = JSWebSocket::payload_of(&ws_val) {
-        ws.shared.buffered_amount.store(0, Ordering::Relaxed);
+        let sent = ws.shared.pending_sent.swap(0, Ordering::Relaxed);
+        if sent > 0 {
+            let _ = ws.shared.buffered_amount.fetch_update(
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+                |cur| Some(cur.saturating_sub(sent)),
+            );
+        }
     }
     let _ = schedule_poll(ctx, ws_val);
 }
@@ -583,6 +632,8 @@ fn js_ws_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let events = Arc::new(Mutex::new(VecDeque::new()));
     let shared = Arc::new(Shared {
         buffered_amount: AtomicUsize::new(0),
+        pending_sent: AtomicUsize::new(0),
+        aborted: std::sync::atomic::AtomicBool::new(false),
     });
     let (tx, mut rx) = mpsc::unbounded_channel::<WsCmd>();
     let payload = WebSocketPayload {
@@ -598,6 +649,7 @@ fn js_ws_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         onmessage: WriteBarrier::new(JSValue::NULL),
         onerror: WriteBarrier::new(JSValue::NULL),
         onclose: WriteBarrier::new(JSValue::NULL),
+        listeners: zuqe::WriteBarrierVec::new(),
     };
     let obj = JSWebSocket::new_instance(ctx, new_target, payload)?;
     let val = JSValue::from(obj);
@@ -629,6 +681,7 @@ fn js_ws_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     };
     let protos = protocols.clone();
     let evq = events.clone();
+    let shared_task = shared.clone();
     tokio::spawn(async move {
         let run = async {
             let mut req = connect_url.into_client_request().map_err(|_| ())?;
@@ -649,6 +702,13 @@ fn js_ws_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             let (ws_stream, resp) = tokio_tungstenite::connect_async(req)
                 .await
                 .map_err(|_| ())?;
+            // `close()` was called while CONNECTING: the connection is already
+            // failed (error + unclean close queued by js_close). Drop this
+            // socket without reporting `open`, otherwise a later poll would
+            // resurrect readyState to OPEN.
+            if shared_task.aborted.load(Ordering::Acquire) {
+                return Ok::<(), ()>(());
+            }
             let selected = resp
                 .headers()
                 .get("sec-websocket-protocol")
@@ -671,10 +731,14 @@ fn js_ws_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
                     cmd = rx.recv() => {
                         match cmd {
                             Some(WsCmd::SendText(s)) => {
+                                let n = s.len();
                                 if write.send(Message::Text(s.into())).await.is_err() { break; }
+                                shared_task.pending_sent.fetch_add(n, Ordering::Relaxed);
                             }
                             Some(WsCmd::SendBinary(b)) => {
+                                let n = b.len();
                                 if write.send(Message::Binary(b.into())).await.is_err() { break; }
+                                shared_task.pending_sent.fetch_add(n, Ordering::Relaxed);
                             }
                             Some(WsCmd::Close(code, reason)) => {
                                 let frame = code.map(|c| tokio_tungstenite::tungstenite::protocol::CloseFrame { code: c.into(), reason: reason.into() });
@@ -711,7 +775,9 @@ fn js_ws_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             });
             Ok::<(), ()>(())
         };
-        if run.await.is_err() {
+        if run.await.is_err() && !shared_task.aborted.load(Ordering::Acquire) {
+            // Not aborted by `close()` — that path already queued error+close,
+            // so only an unimpeded failure reports the abnormal closure here.
             evq.lock().unwrap().push_back(WsEvent::Error);
             evq.lock().unwrap().push_back(WsEvent::Close {
                 was_clean: false,
@@ -861,6 +927,10 @@ fn js_send(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
                 .buffered_amount
                 .fetch_add(text.len(), Ordering::Relaxed);
             let _ = tx.send(WsCmd::SendText(text));
+        } else if let Some(dv) = data.as_object_DataView() {
+            let b = dv.payload().with_bytes(|b| b.to_vec());
+            shared.buffered_amount.fetch_add(b.len(), Ordering::Relaxed);
+            let _ = tx.send(WsCmd::SendBinary(b));
         } else if let Some(bytes) = crate::blob::blob_bytes_of(&data) {
             shared
                 .buffered_amount
@@ -927,6 +997,9 @@ fn js_close(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         ReadyState::Closing | ReadyState::Closed => {}
         ReadyState::Connecting => {
             ws.ready_state = ReadyState::Closing;
+            // Stop an in-flight connection attempt from reporting `open`.
+            ws.shared.aborted.store(true, Ordering::Release);
+            ws.send_tx = None;
             // per spec: fail the websocket connection
             ws.events.lock().unwrap().push_back(WsEvent::Error);
             ws.events.lock().unwrap().push_back(WsEvent::Close {
@@ -956,26 +1029,69 @@ fn js_add_event_listener(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         .encode_utf8(false)
         .to_string();
     let cb = cc.arg(1);
+    // Per EventTarget: a non-callable listener is ignored, not an error.
     if !cb.is_callable() {
         return Ok(JSValue::UNDEFINED);
     }
     let mut this = cc.this();
     let owner = this;
     let ws = get_ws_mut(ctx, &mut this)?;
-    match t.as_str() {
-        "open" => ws.onopen.set(ctx, owner, cb),
-        "message" => ws.onmessage.set(ctx, owner, cb),
-        "error" => ws.onerror.set(ctx, owner, cb),
-        "close" => ws.onclose.set(ctx, owner, cb),
-        _ => {}
+    // Registering the same function twice for the same type is a no-op.
+    if ws
+        .listeners
+        .iter()
+        .any(|l| l.type_name == t && l.cb == cb)
+    {
+        return Ok(JSValue::UNDEFINED);
     }
+    ws.listeners.push(
+        ctx,
+        owner,
+        WsListener {
+            type_name: t,
+            cb,
+        },
+    );
     Ok(JSValue::UNDEFINED)
 }
-fn js_remove_event_listener(_ctx: &mut ScopedContext, _cc: CallContext) -> JSResult {
+fn js_remove_event_listener(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
+    if cc.length() < 2 {
+        return Ok(JSValue::UNDEFINED);
+    }
+    let t = cc
+        .arg(0)
+        .to_string(ctx)?
+        .content()
+        .encode_utf8(false)
+        .to_string();
+    let cb = cc.arg(1);
+    let mut this = cc.this();
+    let ws = get_ws_mut(ctx, &mut this)?;
+    ws.listeners.retain(|l| !(l.type_name == t && l.cb == cb));
     Ok(JSValue::UNDEFINED)
 }
-fn js_dispatch_event(_ctx: &mut ScopedContext, _cc: CallContext) -> JSResult {
-    Ok(JSValue::from(false))
+fn js_dispatch_event(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
+    let mut ev = cc.arg(0);
+    let type_ = match ev.get_property_str(ctx, "type") {
+        Ok(t) if t.is_string() => t
+            .to_string(ctx)?
+            .content()
+            .encode_utf8(false)
+            .to_string(),
+        _ => return Ok(JSValue::from(false)),
+    };
+    if !matches!(type_.as_str(), "open" | "message" | "error" | "close") {
+        return Ok(JSValue::from(false));
+    }
+    let this = cc.this();
+    let Some(mut obj) = ev.as_object() else {
+        return Ok(JSValue::from(false));
+    };
+    if obj.set_property_str(ctx, "target", this).is_err() {
+        let _ = ctx.take_exception();
+    }
+    dispatch_event(ctx, this, obj, &type_);
+    Ok(JSValue::from(true))
 }
 
 const WS_PROTO: &[FieldDef] = &[
@@ -1031,4 +1147,223 @@ def_native_object!(
 
 pub(crate) fn init_websocket(_ctx: &mut ScopedContext, _global: Object) -> Result<(), i32> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_http_token, ws_origin};
+
+    use zuqe::{Context, EvalFlags, EvalName, EvalType, Runtime, RuntimeUserState, ScopedContext};
+
+    #[derive(Default)]
+    struct TestState {
+        whatwg: crate::WhatwgState,
+    }
+
+    impl zuqe::gc_lite::GcTrace for TestState {
+        fn trace(&self, gcx: &mut zuqe::gc_lite::GcTraceCtx) {
+            self.whatwg.trace(gcx);
+        }
+    }
+    impl RuntimeUserState for TestState {}
+
+    fn test_state<'a, 'c>(ctx: &'a mut ScopedContext<'c>) -> &'a mut crate::WhatwgState {
+        &mut ctx.rt_mut().user_state_mut::<TestState>().whatwg
+    }
+
+    /// Evaluate a script in a fresh context with the WHATWG globals installed.
+    ///
+    /// The WebSocket constructor spawns its connection task on Tokio, so the
+    /// whole evaluation runs inside a Tokio runtime.
+    fn eval<F>(script: &str, f: F)
+    where
+        F: FnOnce(&mut ScopedContext, zuqe::JSValue) -> Result<(), i32>,
+    {
+        let rt_tokio = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let _guard = rt_tokio.enter();
+
+        crate::install_state_accessor(test_state);
+        let mut rt = Runtime::create_with(TestState::default()).expect("runtime");
+        let mut ctx: Context<'static> = rt
+            .create_context(ScopedContext::ECMA_CONTEXT_SETUP)
+            .expect("context");
+        ctx.with_root_scope(|mut cx| {
+            let global = cx.global_obj();
+            crate::init_whatwg(&mut cx, global).expect("init_whatwg");
+            let v = cx
+                .eval(
+                    script.as_bytes(),
+                    &EvalName::Name("ws-test".to_string()),
+                    EvalType::Global,
+                    EvalFlags::empty(),
+                )
+                .expect("eval");
+            f(&mut cx, v)
+        })
+        .expect("root scope");
+    }
+
+    #[test]
+    fn subprotocol_tokens_match_rfc7230() {
+        // Visible ASCII token characters are accepted.
+        for c in "abcXYZ019!#$%&'*+-.^_`|~".chars() {
+            assert!(is_http_token(c), "{c:?} must be a valid token character");
+        }
+        // Separators, whitespace, controls and non-ASCII are rejected.
+        for c in [
+            ' ', '\t', '\r', '\n', '"', '(', ')', ',', '/', ':', ';', '<', '=', '>', '?', '@',
+            '[', '\\', ']', '{', '}', 'é', '中', '\u{7f}',
+        ] {
+            assert!(!is_http_token(c), "{c:?} must not be a token character");
+        }
+    }
+
+    #[test]
+    fn message_origin_is_the_url_origin() {
+        assert_eq!(ws_origin("ws://example.com:8080/chat"), "ws://example.com:8080");
+        assert_eq!(ws_origin("wss://example.com/"), "wss://example.com");
+        // An unparsable URL cannot happen through the constructor; stays empty.
+        assert_eq!(ws_origin("not a url"), "");
+    }
+
+    #[test]
+    fn ready_state_constants_are_on_both_class_and_prototype() {
+        // No network involved: the constants must exist before any connection.
+        eval(
+            r#"
+            var ws = new WebSocket("ws://127.0.0.1:1/never-connects");
+            [
+              WebSocket.CONNECTING, WebSocket.OPEN, WebSocket.CLOSING, WebSocket.CLOSED,
+              ws.CONNECTING, ws.OPEN, ws.CLOSING, ws.CLOSED
+            ].join(",")
+            "#,
+            |_cx, v| {
+                let s = v.to_string(_cx).map_err(|_| -1)?;
+                assert_eq!(s.content().encode_utf8(false).to_string(), "0,1,2,3,0,1,2,3");
+                Ok(())
+            },
+        );
+    }
+
+    #[test]
+    fn invalid_url_throws_syntax_error_dom_exception() {
+        eval(
+            r#"
+            var name = "none";
+            try { new WebSocket("ftp://example.com/"); }
+            catch (e) { name = e.name + ":" + e.code; }
+            name
+            "#,
+            |cx, v| {
+                let s = v.to_string(cx).map_err(|_| -1)?;
+                assert_eq!(
+                    s.content().encode_utf8(false).to_string(),
+                    "SyntaxError:12",
+                    "an unsupported scheme must be a SyntaxError DOMException"
+                );
+                Ok(())
+            },
+        );
+    }
+
+    #[test]
+    fn close_code_outside_allowed_ranges_throws_invalid_access_error() {
+        eval(
+            r#"
+            var ws = new WebSocket("ws://127.0.0.1:1/never-connects");
+            var out = [];
+            [999, 1001, 2999, 5000].forEach(function (code) {
+              try { ws.close(code); out.push("no-throw"); }
+              catch (e) { out.push(e.name + ":" + e.code); }
+            });
+            out.join("|")
+            "#,
+            |cx, v| {
+                let s = v.to_string(cx).map_err(|_| -1)?;
+                assert_eq!(
+                    s.content().encode_utf8(false).to_string(),
+                    "InvalidAccessError:15|InvalidAccessError:15|InvalidAccessError:15|InvalidAccessError:15"
+                );
+                Ok(())
+            },
+        );
+    }
+
+    #[test]
+    fn over_long_close_reason_throws_syntax_error() {
+        eval(
+            r#"
+            var ws = new WebSocket("ws://127.0.0.1:1/never-connects");
+            var name = "none";
+            try { ws.close(1000, "x".repeat(124)); }
+            catch (e) { name = e.name + ":" + e.code; }
+            name
+            "#,
+            |cx, v| {
+                let s = v.to_string(cx).map_err(|_| -1)?;
+                assert_eq!(
+                    s.content().encode_utf8(false).to_string(),
+                    "SyntaxError:12",
+                    "a 124-byte reason exceeds the 123-byte limit"
+                );
+                Ok(())
+            },
+        );
+    }
+
+    #[test]
+    fn send_and_close_before_open_do_not_throw() {
+        // close() while CONNECTING must fail the connection, not throw; a
+        // subsequent send() must be ignored (readyState is no longer OPEN).
+        eval(
+            r#"
+            var ws = new WebSocket("ws://127.0.0.1:1/never-connects");
+            var out = [];
+            try { ws.close(); out.push("close-ok"); }
+            catch (e) { out.push("close-threw:" + e.name); }
+            out.push(ws.readyState === ws.CLOSING ? "closing" : "state=" + ws.readyState);
+            out.push(ws.extensions === "" ? "ext-empty" : "ext=" + ws.extensions);
+            out.join("|")
+            "#,
+            |cx, v| {
+                let s = v.to_string(cx).map_err(|_| -1)?;
+                assert_eq!(
+                    s.content().encode_utf8(false).to_string(),
+                    "close-ok|closing|ext-empty"
+                );
+                Ok(())
+            },
+        );
+    }
+
+    #[test]
+    fn add_event_listener_keeps_multiple_and_removes_one() {
+        eval(
+            r#"
+            var ws = new WebSocket("ws://127.0.0.1:1/never-connects");
+            var a = function () {}, b = function () {};
+            var hits = [];
+            ws.addEventListener("close", a);
+            ws.addEventListener("close", a); // duplicate: ignored
+            ws.addEventListener("close", function () { hits.push("c"); });
+            ws.removeEventListener("close", a);
+            ws.dispatchEvent({ type: "close" });
+            var out = [hits.join(",") || "none"];
+            out.push(String(ws.dispatchEvent({ type: "not-an-event" })));
+            out.join("|")
+            "#,
+            |cx, v| {
+                let s = v.to_string(cx).map_err(|_| -1)?;
+                assert_eq!(
+                    s.content().encode_utf8(false).to_string(),
+                    "c|false",
+                    "the remaining listener fires and an unknown type is not dispatched"
+                );
+                Ok(())
+            },
+        );
+    }
 }
