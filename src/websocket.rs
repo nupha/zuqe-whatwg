@@ -140,7 +140,11 @@ impl Default for Limits {
 
 impl Limits {
     fn config(&self) -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
-        tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        let mut config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+        config.extensions.permessage_deflate = Some(
+            tokio_tungstenite::tungstenite::extensions::compression::deflate::DeflateConfig::new(),
+        );
+        config
             .max_message_size(Some(self.max_message_size))
             .max_frame_size(Some(self.max_frame_size))
     }
@@ -157,7 +161,7 @@ fn format_ws_error(e: &tokio_tungstenite::tungstenite::Error) -> String {
     match e {
         Error::Protocol(p) => format!("protocol error: {p}"),
         Error::Capacity(c) => format!("message too large: {c}"),
-        Error::Utf8 => "invalid UTF-8 in a text message".to_string(),
+        Error::Utf8(_) => "invalid UTF-8 in a text message".to_string(),
         Error::Io(io) => format!("I/O error: {io}"),
         other => format!("connection error: {other}"),
     }
@@ -1491,6 +1495,11 @@ mod tests {
         let cfg = l.config();
         assert_eq!(cfg.max_message_size, Some(l.max_message_size));
         assert_eq!(cfg.max_frame_size, Some(l.max_frame_size));
+        // RFC 7692 permessage-deflate is offered by default.
+        assert!(
+            cfg.extensions.permessage_deflate.is_some(),
+            "permessage-deflate must be offered by default"
+        );
     }
 
     #[test]

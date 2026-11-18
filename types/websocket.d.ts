@@ -150,15 +150,27 @@ type WebSocketProtocols = string | string[] | WebSocketOptions;
  *   read of `bufferedAmount` in the same task always includes the bytes just
  *   queued (spec: "increase bufferedAmount by the number of bytes"). It is
  *   not a promise about kernel/TCP buffering.
- * - `extensions` is always `""` (permessage-deflate is not implemented).
+ * - `extensions` is the extensions negotiated during the opening handshake
+ *   (`Sec-WebSocket-Extensions`), e.g. `"permessage-deflate"` when the server
+ *   accepted the RFC 7692 permessage-deflate offer; `""` when none was
+ *   negotiated.
  * - `protocol` is the server-selected subprotocol, `""` when none was
  *   negotiated.
  * - There is no `WebSocketStream` / `WebSocketError` 3:
  *   that stream-based proposal is **not** implemented.
  * - `terminate()` (force-abort without a close handshake) is **not**
  *   implemented; `close()` performs the closing handshake.
- * - `permessage-deflate` is not negotiated; references to "extensions",
- *   window sizes, etc. do not apply.
+ * - `permessage-deflate` (RFC 7692) is negotiated when the server accepts the
+ *   offered extension; negotiated parameters (window bits, context takeover)
+ *   apply and compressed frames use the RSV1 compressed bit. `extensions`
+ *   reports the negotiated value. The offer is always sent — the WHATWG API
+ *   exposes no compression control parameter, matching browsers — with a
+ *   15-bit window, context takeover enabled and the zlib default compression
+ *   level (performance-leaning: better ratio, ~32 KiB of compressor/decompressor
+ *   state per direction). A server may reply with `server_no_context_takeover`,
+ *   `client_no_context_takeover` or a smaller `server_max_window_bits` to trade
+ *   compression ratio for memory; those negotiated values bound the
+ *   per-message compression state.
  * - No compression/extension negotiation happens from `close()`; a received
  *   protocol error simply yields `code = 1006` (abnormal) and `wasClean =
  *   false`. A peer that sends a close frame without a status code produces
@@ -218,7 +230,10 @@ declare class WebSocket {
   readonly url: string;
   /** Server-selected subprotocol, or `""` when none. */
   readonly protocol: string;
-  /** Always `""` — permessage-deflate is not implemented. */
+  /**
+   * Extensions negotiated during the opening handshake (e.g. `"permessage-deflate"`
+   * when the server accepted the RFC 7692 permessage-deflate offer), or `""`.
+   */
   readonly extensions: string;
   /**
    * Bytes accepted by `send()` and not yet written to the socket. Updated
