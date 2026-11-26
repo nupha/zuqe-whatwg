@@ -9,6 +9,11 @@ use zuqe::{
     builtins::promise::{Promise, PromiseResultSlot},
 };
 
+// The HTTP response cache, compiled in only with the `fetch_cache` feature;
+// every read/write below is gated the same way.
+#[cfg(feature = "fetch_cache")]
+use crate::fetch::cache as http_cache;
+
 use crate::fetch::{
     body::{BODY_TIMEOUT, body_content_type, body_to_bytes},
     config::{HttpClientConfig, ProtocolMode},
@@ -24,11 +29,6 @@ use crate::fetch::{
         throw_transport_error,
     },
 };
-
-// The HTTP response cache, compiled in only with the `fetch_cache` feature;
-// every read/write below is gated the same way.
-#[cfg(feature = "fetch_cache")]
-use crate::fetch::cache as http_cache;
 
 use crate::{
     abort::{JSAbortSignal, signal_is_aborted, signal_notify, signal_reason},
@@ -622,6 +622,7 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     };
     #[cfg(not(feature = "fetch_cache"))]
     let cached_validators: Option<(Option<String>, Option<String>)> = None;
+
     // Only treat a `304` as cache-driven (to be turned into the cached
     // response) when *we* added the validators — if the caller supplied them
     // the `304` is theirs and must be passed through unchanged.
@@ -632,6 +633,9 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     // Whether the request body was a streaming (non-replayable) ReadableStream.
     // Captured into the result closure for the 401/407 auth-entry rejection.
     let had_stream_body = stream_body.is_some();
+    // Captured into the result closure so a mid-flight abort can cancel it
+    // (spec "abort a fetch() call" step 2).
+    let request_body_stream = stream_body;
     // Credentials mode, cloned *before* the `move` closure so the original
     // `credentials` stays available for later use (e.g. validate_request_init).
     let credentials_clone = credentials.clone();
@@ -698,6 +702,14 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             && let Ok(p) = get_request_payload_mut(ctx, &mut input.clone())
         {
             p.body_consumed = true;
+        }
+        // Spec "abort a fetch() call": when the request body's stream is
+        // readable, "cancel" it with the error — *synchronously*, before the
+        // promise rejects (WPT "Readable stream synchronously cancels with
+        // AbortError if aborted before reading"). The same error instance is
+        // then what the fetch promise rejects with, so `e === cancelReason`.
+        if let Some(sv) = stream_body {
+            cancel_request_body(ctx, sv, abort_reason);
         }
         return Promise::from_reject_value(ctx, abort_reason).map(JSValue::from);
     }
@@ -903,6 +915,13 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
                                     )
                                     .unwrap_or(JSValue::UNDEFINED)
                                 });
+                            // Spec "abort a fetch() call" step 2: cancel the
+                            // request body's stream with the same error, so the
+                            // producer stops and the fetch rejects with the very
+                            // instance the source's cancel() observed.
+                            if let Some(sv) = request_body_stream {
+                                cancel_request_body(cx, sv, reason);
+                            }
                             cx.throw(Exception::Error(reason));
                             Err(-1)
                         }
@@ -1389,7 +1408,13 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             let drain_slot = PromiseResultSlot::<Result<Vec<u8>, String>>::new();
             let raw_err = Rc::new(RefCell::new(None::<JSValue>));
             let reader = s.acquire_reader(ctx)?;
-            reader.drain(ctx, drain_slot.clone(), raw_err.clone(), BODY_TIMEOUT)?;
+            reader.drain(
+                ctx,
+                drain_slot.clone(),
+                raw_err.clone(),
+                BODY_TIMEOUT,
+                signal_val,
+            )?;
 
             // The job may run over several turns, so the request and the
             // one-shot dispatcher are parked in cells and taken on the turn
@@ -1443,6 +1468,19 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     }
 
     Ok(promise.into())
+}
+
+/// Cancel a fetch request body's `ReadableStream` with `reason`, per the spec's
+/// "abort a fetch() call" step 2: the request body's stream is cancelled so the
+/// producer stops and its `cancel()` algorithm observes the abort reason.
+///
+/// Rejection and error paths of the returned promise are ignored: a source
+/// whose `cancel()` throws must not break the fetch rejection that follows.
+fn cancel_request_body(ctx: &mut ScopedContext, stream: JSValue, reason: JSValue) {
+    let mut sv = stream;
+    if let Some(p) = JSReadableStream::payload_mut_of(&mut sv) {
+        let _ = p.cancel(ctx, reason);
+    }
 }
 
 /// Whether an HTTP status is a redirect status (301/302/303/307/308).

@@ -707,6 +707,7 @@ struct ReaderDrainRoots {
     reader: JSReadableStreamDefaultReader,
     pending: Rc<RefCell<Option<Promise>>>,
     raw_err: Rc<RefCell<Option<JSValue>>>,
+    signal: Option<JSValue>,
 }
 
 impl JobGcTrace for ReaderDrainRoots {
@@ -717,6 +718,9 @@ impl JobGcTrace for ReaderDrainRoots {
         }
         if let Some(ref v) = *self.raw_err.borrow() {
             v.trace(gcx);
+        }
+        if let Some(ref s) = self.signal {
+            s.trace(gcx);
         }
     }
 }
@@ -735,6 +739,7 @@ impl JSReadableStreamDefaultReader {
         slot: PromiseResultSlot<Result<Vec<u8>, String>>,
         raw_err: Rc<RefCell<Option<JSValue>>>,
         timeout: Duration,
+        signal: Option<JSValue>,
     ) -> Result<(), i32> {
         let reader = *self;
 
@@ -744,6 +749,7 @@ impl JSReadableStreamDefaultReader {
             reader,
             pending: pending.clone(),
             raw_err: raw_err.clone(),
+            signal,
         };
 
         // Accumulated body bytes across polling turns. The job closure is `Fn`
@@ -751,6 +757,8 @@ impl JSReadableStreamDefaultReader {
         // `buf` on each turn.
         let buf = Rc::new(RefCell::new(Vec::<u8>::new()));
         let start = Instant::now();
+        // Copy for the job body: `signal` itself moves into `roots` above.
+        let abort_signal = signal;
 
         // Set once the drain has committed the slot. The result-slot polling
         // job (created by `create_with_result_slot`) holds only a `Weak`, so
@@ -768,6 +776,18 @@ impl JSReadableStreamDefaultReader {
                     } else {
                         Ok(JobState::Block)
                     };
+                }
+                // Abort wins over data and over the idle timeout. Commit the
+                // error rather than rejecting here: the consuming promise's
+                // convert closure turns a mid-read abort into the signal's
+                // reason (Fetch spec §5.5), and it is the only place with a
+                // context to throw into.
+                if let Some(sig) = abort_signal.as_ref()
+                    && crate::abort::signal_is_aborted(sig)
+                {
+                    committed_ref.set(true);
+                    let _ = slot.commit(Err("body read aborted".into()));
+                    return Ok(JobState::Block);
                 }
                 // Start a new read() unless one is already in flight.
                 if pending.borrow().is_none() {
@@ -859,6 +879,13 @@ impl JSReadableStreamDefaultReader {
                         };
                         ta.with_bytes(|b| buf.borrow_mut().extend_from_slice(b));
 
+                        // Make progress wake the loop before parking: a chunk was
+                        // consumed, so the next read must be issued now. A
+                        // `pull`-driven source synthesises its chunks
+                        // synchronously, so no IO thread will ever wake us — the
+                        // job would park here and never drain the rest (a body
+                        // read through such a stream hung forever).
+                        cx.wake_handle().wake();
                         Ok(JobState::Block)
                     }
                 }

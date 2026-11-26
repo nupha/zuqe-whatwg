@@ -341,6 +341,11 @@ fn js_signal_static_abort(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
 /// DOMException after `milliseconds`. The signal is kept alive for the
 /// duration by the timer callback's GC-traced binding data (spec: a strong
 /// reference is required while the timeout is pending).
+///
+/// The timer is registered **unref'd**, matching Node and Deno: a pending
+/// timeout signal is a promise to abort later, not a reason for the process to
+/// stay alive. Ref'd, a bare `AbortSignal.timeout(15_000)` would keep a CLI
+/// process running the full 15s after the work it guards had already finished.
 fn js_signal_static_timeout(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let ms = cc.arg(0).to_number(ctx)?.to_i32().max(0) as u64;
 
@@ -353,7 +358,7 @@ fn js_signal_static_timeout(ctx: &mut ScopedContext, cc: CallContext) -> JSResul
         0,
         Box::new([signal_val]),
     )?;
-    let _ = crate::timeout::register_timer_once(ctx, fire_fn.into(), ms)?;
+    let _ = crate::timeout::register_timer_once(ctx, fire_fn.into(), ms, false)?;
 
     Ok(signal_val)
 }

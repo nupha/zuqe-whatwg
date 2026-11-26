@@ -589,6 +589,12 @@ impl ReadableControllerPayload {
                 // Settle directly so an injected Object.prototype.then cannot
                 // intercept the read result.
                 p.resolve(ctx, result);
+                // The consumer of a read is often a polling job (e.g. the
+                // body drain in fetch), not an `await` that re-schedules
+                // itself. Parked, that job would never observe the settled
+                // promise: a body drained through a `pull`-driven stream hung
+                // forever. Wake the loop so the job runs again this turn.
+                ctx.wake_handle().wake();
                 true
             } else {
                 false

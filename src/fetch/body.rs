@@ -13,17 +13,18 @@ use std::{
 
 use crossbeam::channel::TryRecvError;
 use zuqe::{
-    Exception, JSResult, JSValue, JobState, ScopedContext,
+    Exception, JSResult, JSValue, JobGcTrace, JobState, ScopedContext,
     builtins::{
         array_buffer::ArrayBuffer,
         json::JSON,
         promise::{Promise, PromiseResultSlot},
         typed_array::TypedArray,
     },
+    gc_lite::{GcTrace, GcTraceCtx},
 };
 
 use crate::{
-    abort::signal_reason,
+    abort::{signal_is_aborted, signal_reason},
     blob::{blob_bytes_of, blob_from_bytes, blob_type_of},
     fetch::headers::HeaderList,
     form_data::{form_data_content_type, form_data_parse, form_data_to_bytes},
@@ -157,6 +158,19 @@ pub(crate) const BODY_AS_FORM_DATA: i32 = 6;
 
 pub(crate) const BODY_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// GC roots for the channel drain job: the response's `AbortSignal` (if any).
+/// A `JSValue` captured by a job closure must be traced by the job, otherwise
+/// the signal could be collected while the read is still in flight.
+struct DrainBodyRoots(Option<JSValue>);
+
+impl JobGcTrace for DrainBodyRoots {
+    fn job_trace_values(&self, gcx: &mut GcTraceCtx) {
+        if let Some(sig) = self.0.as_ref() {
+            sig.trace(gcx);
+        }
+    }
+}
+
 /// Drain a body source into a `Promise` resolving to text/json/bytes.
 /// `signal` is the owning request's `AbortSignal`: when it aborts mid-read the
 /// promise rejects with the signal's reason (a `DOMException` `AbortError` by
@@ -252,7 +266,7 @@ pub(crate) fn drain_body(
         BodySource::Stream(stream) => {
             let mut s = stream;
             let reader = s.acquire_reader(ctx)?;
-            reader.drain(ctx, result_slot, raw_err, BODY_TIMEOUT)?;
+            reader.drain(ctx, result_slot, raw_err, BODY_TIMEOUT, signal)?;
             Ok(promise.into())
         }
         BodySource::Channel(rx) => {
@@ -266,6 +280,12 @@ pub(crate) fn drain_body(
             let committed = Arc::new(AtomicBool::new(false));
             let start = Instant::now();
             let network_err = network_err_job;
+            // The signal that owns this response. Checked on every poll: an
+            // abort must reject the read at once, not after `BODY_TIMEOUT`.
+            // Without this, `fetch(url, {signal})` followed by `await r.text()`
+            // ignored the signal entirely and only the 30s idle guard fired —
+            // a 3s `AbortSignal.timeout()` took 30s to reject.
+            let abort_signal = signal.clone();
             ctx.queue_job(
                 move |cx| {
                     if committed.load(Ordering::SeqCst) {
@@ -278,6 +298,19 @@ pub(crate) fn drain_body(
                         };
                     }
                     let mut guard = buf.lock().unwrap_or_else(|e| e.into_inner());
+                    // Abort wins over data and over the idle timeout. Commit an
+                    // `Err` rather than rejecting with the reason here: the
+                    // promise's convert closure already turns a mid-read abort
+                    // into the signal's reason (Fetch spec §5.5), and it is the
+                    // only place with a context to throw into.
+                    if let Some(sig) = abort_signal.as_ref()
+                        && signal_is_aborted(sig)
+                    {
+                        committed.store(true, Ordering::SeqCst);
+                        guard.take();
+                        let _ = result_slot.commit(Err("body read aborted".into()));
+                        return Ok(JobState::Block);
+                    }
                     let Some(inner) = guard.as_mut() else {
                         committed.store(true, Ordering::SeqCst);
                         return if result_slot.is_empty() {
@@ -331,7 +364,7 @@ pub(crate) fn drain_body(
                         }
                     }
                 },
-                (),
+                DrainBodyRoots(abort_signal),
             );
             Ok(promise.into())
         }

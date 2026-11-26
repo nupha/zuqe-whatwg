@@ -33,7 +33,7 @@ pub use dom::make_dom_exception;
 pub use state::{
     OutputSink, StateAccessor, WhatwgState, install_output_sink, install_state_accessor,
 };
-pub use timeout::{cancel_timer, register_timer_once};
+pub use timeout::{cancel_timer, register_timer_once, unref_timer};
 pub use url::{new_url, url_arg_to_str};
 
 use zuqe::{NativeObject, Object, ScopedContext};

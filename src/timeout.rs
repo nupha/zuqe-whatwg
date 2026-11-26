@@ -9,6 +9,16 @@
 //! invoked with the child's context. The list is kept sorted by `deadline`
 //! ascending, so `entries[0]` is the nearest deadline; one self-requeuing JS
 //! job per runtime fires due timers in that order.
+//!
+//! # ref / unref
+//!
+//! Each timer is either **ref'd** (the default: its deadline counts as pending
+//! work, so the event loop parks until it fires — a `setTimeout` alone keeps a
+//! process alive) or **unref'd** (a passive deadline: it still fires on time
+//! while the loop is running for any other reason, but it must NOT keep the
+//! process alive on its own). `AbortSignal.timeout()` registers unref'd, which
+//! is what Node and Deno do: a pending timeout signal is a promise to *abort
+//! later*, never a reason to stay running.
 
 use std::time::{Duration, Instant};
 
@@ -41,6 +51,11 @@ struct TimerEntry {
     /// deterministic and `entries[0]` is always the nearest deadline.
     #[gc(skip)]
     deadline: Instant,
+    /// Whether this timer's deadline keeps the event loop alive. See the module
+    /// docs: an unref'd timer still fires on time, but it never parks the loop
+    /// on its own.
+    #[gc(skip)]
+    is_ref: bool,
 }
 
 /// Per-runtime timer queue, stored on `WhatwgState`.
@@ -59,6 +74,45 @@ impl TimerState {
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
         self.job_active = false;
+    }
+}
+
+/// Report how the loop should treat a round whose earliest queued deadline is
+/// `next` (`None` = queue now empty).
+///
+/// The poll hint says *when* to wake; the returned `JobState` says *whether the
+/// queue still holds work the process must stay alive for*.
+///  - Any ref'd timer queued → `Block`: park until the deadline. This must be
+///    "any", not "the nearest": an unref'd deadline may well be the next one to
+///    fire while a ref'd timer sits behind it, and reporting `Continue` then
+///    would let the host exit with that ref'd timer — and whatever awaits it —
+///    still pending.
+///  - Only unref'd timers → `Continue`: queued and re-polled, so it fires on
+///    time whenever the loop runs, but not parked, so the host may exit.
+///
+/// Note the hint is set even for unref'd deadlines: `set_poll_hint` is consumed
+/// before this job runs, so it can never revive a loop that already decided to
+/// be idle — it only makes the wake-up precise while other work is pending.
+fn settle(cx: &mut ScopedContext, next: Option<Instant>) -> JobState {
+    let refs_loop = {
+        let s = &mut WhatwgState::of(cx).timers;
+        match next {
+            None => {
+                s.job_active = false;
+                return JobState::Done;
+            }
+            Some(_) => s.entries.iter().any(|e| e.is_ref),
+        }
+    };
+    if let Some(d) = next {
+        cx.set_poll_hint(d);
+    }
+    if refs_loop {
+        JobState::Block
+    } else {
+        // `Continue` re-queues this job, so `job_active` stays true — a second
+        // poller must not be started alongside it. The job just isn't *parked*.
+        JobState::Continue
     }
 }
 
@@ -92,14 +146,8 @@ fn start_timer_task(ctx: &mut ScopedContext) {
                 .first()
                 .map(|e| e.deadline);
             match nearest {
-                None => {
-                    WhatwgState::of(cx).timers.job_active = false;
-                    return Ok(JobState::Done);
-                }
-                Some(t) if now < t => {
-                    cx.set_poll_hint(t);
-                    return Ok(JobState::Block);
-                }
+                None => return Ok(settle(cx, None)),
+                Some(t) if now < t => return Ok(settle(cx, Some(t))),
                 Some(_) => {}
             }
 
@@ -171,18 +219,10 @@ fn start_timer_task(ctx: &mut ScopedContext) {
                 .entries
                 .first()
                 .map(|e| e.deadline);
-            match next {
-                Some(d) => {
-                    if d > now {
-                        cx.set_poll_hint(d);
-                    }
-                    Ok(JobState::Block)
-                }
-                None => {
-                    WhatwgState::of(cx).timers.job_active = false;
-                    Ok(JobState::Done)
-                }
-            }
+            // The firing loop above drained every due timer, so `next` is either
+            // a future deadline or the queue is empty — the same two shapes the
+            // fast path handles, through the same ref/unref rule.
+            Ok(settle(cx, next))
         },
         (),
     );
@@ -220,6 +260,7 @@ fn register_timer(ctx: &mut ScopedContext, cc: CallContext, is_interval: bool) -
                 code,
                 interval_ms: if is_interval { Some(delay_ms) } else { None },
                 deadline,
+                is_ref: true,
             },
         );
         let need = !s.job_active;
@@ -253,11 +294,18 @@ fn clear_timer(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 /// `ms` milliseconds, reusing the runtime timer queue. Used by
 /// `AbortSignal.timeout()` and host helpers such as `Aike.sleep`.
 ///
-/// Returns the timer id, which can be passed to [`cancel_timer`].
+/// Returns the timer id, which can be passed to [`cancel_timer`] or
+/// [`unref_timer`].
+///
+/// `is_ref` decides whether the deadline keeps the event loop alive; pass
+/// `false` for work that must fire on time but must never by itself prevent the
+/// process from exiting (see the module docs). `setTimeout` and
+/// `setInterval` always register ref'd, as in Node and Deno.
 pub fn register_timer_once(
     ctx: &mut ScopedContext,
     callback: JSValue,
     ms: u64,
+    is_ref: bool,
 ) -> Result<u32, i32> {
     let callback = callback.ensure_callable(ctx)?;
     let deadline = Instant::now() + Duration::from_millis(ms);
@@ -272,6 +320,7 @@ pub fn register_timer_once(
                 code: None,
                 interval_ms: None,
                 deadline,
+                is_ref,
             },
         );
         let need = !s.job_active;
@@ -293,6 +342,23 @@ pub fn cancel_timer(ctx: &mut ScopedContext, id: u32) {
     let s = &mut WhatwgState::of(ctx).timers;
     if let Some(pos) = s.entries.iter().position(|e| e.id == id) {
         s.entries.remove(pos);
+    }
+}
+
+/// Stop a queued timer from keeping the event loop (and the process) alive,
+/// without cancelling it: it still fires on time whenever the loop is running
+/// for another reason. Counterpart of Node's `Timeout.unref()` / Deno's
+/// `Deno.unrefTimer`, exposed by the host because `setTimeout` returns a bare
+/// id rather than an object with methods.
+///
+/// Purely a write to the entry: the polling job re-reads `is_ref` on its next
+/// round, so an already-parked loop is unblocked by the usual wake-up path (any
+/// pending job's timer is already ≤ this deadline, hence no extra hint is
+/// needed to guarantee it wakes).
+pub fn unref_timer(ctx: &mut ScopedContext, id: u32) {
+    let s = &mut WhatwgState::of(ctx).timers;
+    if let Some(e) = s.entries.iter_mut().find(|e| e.id == id) {
+        e.is_ref = false;
     }
 }
 

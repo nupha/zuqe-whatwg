@@ -538,7 +538,7 @@ fn schedule_poll(ctx: &mut ScopedContext, ws_val: JSValue) -> Result<(), i32> {
         0,
         vec![ws_val].into_boxed_slice(),
     )?;
-    crate::timeout::register_timer_once(ctx, cb.into(), 5)?;
+    crate::timeout::register_timer_once(ctx, cb.into(), 5, true)?;
     Ok(())
 }
 
