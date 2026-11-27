@@ -57,7 +57,7 @@ fn get_bytes_from_arg(ctx: &mut ScopedContext, arg: &mut JSValue) -> Result<Vec<
 /// Throws `InvalidCharacterError` on code points > 0xFF.
 fn js_btoa(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let s = cc.arg(0).to_string(ctx)?;
-    let s = s.content().encode_utf8(false).to_string();
+    let s = s.encode_utf8(false).to_string();
     let mut bytes = Vec::with_capacity(s.len());
     for ch in s.chars() {
         let c = ch as u32;
@@ -129,7 +129,7 @@ fn forgiving_base64_decode(data: &str) -> Option<Vec<u8>> {
 /// malformed input throws `InvalidCharacterError`.
 fn js_atob(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let s = cc.arg(0).to_string(ctx)?;
-    let s = s.content().encode_utf8(false).to_string();
+    let s = s.encode_utf8(false).to_string();
     match forgiving_base64_decode(&s) {
         Some(bytes) => {
             let mut out = String::with_capacity(bytes.len());
@@ -159,7 +159,7 @@ fn js_bytes_to_base64(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 /// Uses WHATWG forgiving-base64; throws `InvalidCharacterError` on malformed input.
 fn js_base64_to_bytes(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let s = cc.arg(0).to_string(ctx)?;
-    let s = s.content().encode_utf8(false).to_string();
+    let s = s.encode_utf8(false).to_string();
     let bytes = forgiving_base64_decode(&s).ok_or_else(|| {
         throw_dom_exception(ctx, "InvalidCharacterError", "Invalid base64 string")
     })?;
@@ -181,7 +181,6 @@ fn js_hex_to_bytes(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         .arg(0)
         .as_string(false)
         .ok_or_else(|| ctx.throw_type_error("`data` must be a string"))?
-        .content()
         .encode_utf8(false)
         .to_string();
 

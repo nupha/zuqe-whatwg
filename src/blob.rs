@@ -156,7 +156,7 @@ fn part_to_bytes(ctx: &mut ScopedContext, part: &JSValue) -> Result<Vec<u8>, i32
     }
     // String part: UTF-8 encode (spec uses UTF-8 for Blob strings).
     let s = part.to_string(ctx)?;
-    Ok(s.content().encode_utf8(false).as_bytes().to_vec())
+    Ok(s.encode_utf8(false).as_bytes().to_vec())
 }
 
 fn js_blob_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
@@ -199,7 +199,7 @@ fn js_blob_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             // only affects validation here.
             let e = opts.get_property_str(ctx, "endings")?;
             if !e.is_undefined_or_null() {
-                match e.to_string(ctx)?.content().encode_utf8(false).as_ref() {
+                match e.to_string(ctx)?.encode_utf8(false).as_ref() {
                     "transparent" | "native" => {}
                     _ => return Err(ctx.throw_type_error("Invalid `endings` option")),
                 }
@@ -208,7 +208,7 @@ fn js_blob_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             let t = opts.get_property_str(ctx, "type")?;
             if !t.is_undefined_or_null() {
                 let s = t.to_string(ctx)?;
-                type_ = normalize_type(&s.content().encode_utf8(false));
+                type_ = normalize_type(&s.encode_utf8(false));
             }
         }
     }
@@ -284,7 +284,7 @@ fn js_blob_slice(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         let ct = cc.arg(2);
         if !ct.is_undefined_or_null() {
             let s = ct.to_string(ctx)?;
-            type_ = normalize_type(&s.content().encode_utf8(false));
+            type_ = normalize_type(&s.encode_utf8(false));
         }
     }
 

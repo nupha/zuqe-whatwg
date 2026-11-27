@@ -88,7 +88,7 @@ fn js_string_of(ctx: &mut ScopedContext, v: &JSValue) -> Option<String> {
         None
     } else {
         match v.to_string(ctx) {
-            Ok(s) => Some(s.content().encode_utf8(false).to_string()),
+            Ok(s) => Some(s.encode_utf8(false).to_string()),
             Err(_) => {
                 ctx.take_exception();
                 None
@@ -108,7 +108,7 @@ fn global_string(ctx: &mut ScopedContext, key: &str) -> Option<String> {
             } else {
                 match v.to_string(ctx) {
                     Ok(s) => {
-                        let s = s.content().encode_utf8(false).to_string();
+                        let s = s.encode_utf8(false).to_string();
                         if s.is_empty() { None } else { Some(s) }
                     }
                     Err(_) => {

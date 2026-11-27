@@ -8,8 +8,7 @@
 
 use zuqe::{
     CallContext, ClassCtorDef, FieldDef, JSResult, JSValue, ScopedContext,
-    builtins::typed_array::TypedArray,
-    def_native_object,
+    builtins::typed_array::TypedArray, def_native_object,
 };
 
 fn js_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
@@ -21,7 +20,7 @@ fn js_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 fn js_encode(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let input = if cc.length() > 0 {
         let s = cc.arg(0).to_string(ctx)?;
-        s.content().encode_utf8(false).to_string()
+        s.encode_utf8(false).to_string()
     } else {
         String::new()
     };
@@ -38,7 +37,7 @@ fn js_encode_into(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     }
 
     let source = cc.arg(0).to_string(ctx)?;
-    let utf8 = source.content().encode_utf8(false);
+    let utf8 = source.encode_utf8(false);
 
     let dest_val = cc.arg(1);
     let dest_obj = dest_val

@@ -350,12 +350,12 @@ fn clone_error(
     let has_cause = obj.has_own_property_str(ctx, "cause")?;
 
     let name = value.get_property_str(ctx, "name")?.to_string(ctx)?;
-    let name_str = name.content().encode_utf8(false).to_string();
+    let name_str = name.encode_utf8(false).to_string();
     let msg = value.get_property_str(ctx, "message")?;
     let msg_str = if msg.is_undefined() {
         String::new()
     } else {
-        msg.to_string(ctx)?.content().encode_utf8(false).to_string()
+        msg.to_string(ctx)?.encode_utf8(false).to_string()
     };
 
     let clone: JSValue = match name_str.as_str() {

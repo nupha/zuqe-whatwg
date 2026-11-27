@@ -90,7 +90,7 @@ fn date_serialize(ms: f64) -> String {
 
 /// `ToString` for a JS value (used for USVString / DOMString conversion).
 fn js_string(ctx: &mut ScopedContext, v: &JSValue) -> Result<String, i32> {
-    Ok(v.to_string(ctx)?.content().encode_utf8(false).to_string())
+    Ok(v.to_string(ctx)?.encode_utf8(false).to_string())
 }
 
 /// Resolve a promise with `undefined`.

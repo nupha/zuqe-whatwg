@@ -354,17 +354,9 @@ fn js_request_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
     } else if !input.is_undefined_or_null() {
         let href = input.get_property_str(ctx, "href")?;
         if !href.is_undefined() {
-            url_str = href
-                .to_string(ctx)?
-                .content()
-                .encode_utf8(false)
-                .to_string();
+            url_str = href.to_string(ctx)?.encode_utf8(false).to_string();
         } else {
-            url_str = input
-                .to_string(ctx)?
-                .content()
-                .encode_utf8(false)
-                .to_string();
+            url_str = input.to_string(ctx)?.encode_utf8(false).to_string();
         }
     }
 
@@ -381,7 +373,7 @@ fn js_request_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
 
             let m = o.get_property_str(ctx, "method")?;
             if !m.is_undefined() {
-                let raw = m.to_string(ctx)?.content().encode_utf8(false).to_string();
+                let raw = m.to_string(ctx)?.encode_utf8(false).to_string();
                 method = normalize_method(&raw);
             }
             let mut h = o.get_property_str(ctx, "headers")?;
@@ -392,7 +384,7 @@ fn js_request_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
             // present, and read before `body` so a getter on it still fires.
             let d = o.get_property_str(ctx, "duplex")?;
             if !d.is_undefined() {
-                duplex = Some(d.to_string(ctx)?.content().encode_utf8(false).to_string());
+                duplex = Some(d.to_string(ctx)?.encode_utf8(false).to_string());
             }
 
             // Any non-`"half"` `duplex` value rejects the request, whatever the
@@ -443,7 +435,7 @@ fn js_request_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
 
             let r = o.get_property_str(ctx, "redirect")?;
             if !r.is_undefined() {
-                redirect = r.to_string(ctx)?.content().encode_utf8(false).to_string();
+                redirect = r.to_string(ctx)?.encode_utf8(false).to_string();
             }
 
             let s = o.get_property_str(ctx, "signal")?;
@@ -456,9 +448,7 @@ fn js_request_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
                 if v.is_undefined() {
                     Ok(None)
                 } else {
-                    Ok(Some(
-                        v.to_string(ctx)?.content().encode_utf8(false).to_string(),
-                    ))
+                    Ok(Some(v.to_string(ctx)?.encode_utf8(false).to_string()))
                 }
             };
             if let Some(v) = read_str(o, "mode")? {

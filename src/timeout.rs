@@ -239,7 +239,7 @@ fn register_timer(ctx: &mut ScopedContext, cc: CallContext, is_interval: bool) -
     let (callback, code) = if arg.is_callable() {
         (Some(arg.ensure_callable(ctx)?), None)
     } else {
-        let s = arg.to_string(ctx)?.content().encode_utf8(false).to_string();
+        let s = arg.to_string(ctx)?.encode_utf8(false).to_string();
         (None, Some(s))
     };
     let delay_ms = if cc.length() >= 2 {

@@ -542,18 +542,13 @@ pub(crate) fn header_list_from_js(
             let name = pair
                 .get_property_str(ctx, "0")?
                 .to_string(ctx)?
-                .content()
                 .encode_utf8(false)
                 .to_string();
             let value_v = pair.get_property_str(ctx, "1")?;
             // Sequence values are coerced to ByteString like record values
             // (null/undefined/numbers become "null"/"undefined"/"1"); they are
             // not rejected.
-            let value = value_v
-                .to_string(ctx)?
-                .content()
-                .encode_utf8(false)
-                .to_string();
+            let value = value_v.to_string(ctx)?.encode_utf8(false).to_string();
             check_header_name(ctx, &name)?;
             check_header_value(ctx, &value)?;
             if name.eq_ignore_ascii_case("set-cookie") {
@@ -593,21 +588,13 @@ pub(crate) fn header_list_from_js(
         if key_atom_val.is_symbol() {
             return Err(ctx.throw_type_error("Header name must not be a symbol"));
         }
-        let key = key_atom_val
-            .to_string(ctx)?
-            .content()
-            .encode_utf8(false)
-            .to_string();
+        let key = key_atom_val.to_string(ctx)?.encode_utf8(false).to_string();
         check_header_name(ctx, &key)?;
         // [[Get]] — the `get` trap (step 5.2).
         let value_v = obj.get_property(ctx, pk.atom)?;
         // Record values are coerced to ByteString; `null`/`undefined`/`1` become
         // "null"/"undefined"/"1" rather than being skipped.
-        let value = value_v
-            .to_string(ctx)?
-            .content()
-            .encode_utf8(false)
-            .to_string();
+        let value = value_v.to_string(ctx)?.encode_utf8(false).to_string();
         check_header_value(ctx, &value)?;
         if key.eq_ignore_ascii_case("set-cookie") {
             check_set_cookie_value(ctx, &value)?;
@@ -633,18 +620,8 @@ fn js_headers_append(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let guard = get_headers(ctx, &this)?.guard;
     check_mutable(ctx, guard)?;
     let h = get_headers_mut(ctx, &mut this)?;
-    let name = cc
-        .arg(0)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
-    let value = cc
-        .arg(1)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+    let name = cc.arg(0).to_string(ctx)?.encode_utf8(false).to_string();
+    let value = cc.arg(1).to_string(ctx)?.encode_utf8(false).to_string();
     check_header_name(ctx, &name)?;
     check_header_value(ctx, &value)?;
     // `Set-Cookie` values are validated at storage time (NUL/LF/CR are rejected).
@@ -679,12 +656,7 @@ fn js_headers_delete(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let guard = get_headers(ctx, &this)?.guard;
     check_mutable(ctx, guard)?;
     let h = get_headers_mut(ctx, &mut this)?;
-    let name = cc
-        .arg(0)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+    let name = cc.arg(0).to_string(ctx)?.encode_utf8(false).to_string();
     check_header_name(ctx, &name)?;
     // response guard: forbidden response headers cannot be removed either.
     if guard == Guard::Response && is_forbidden_response_header(&name) {
@@ -702,12 +674,7 @@ fn js_headers_get(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let this = cc.this();
     let h = get_headers(ctx, &this)?;
 
-    let name = cc
-        .arg(0)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+    let name = cc.arg(0).to_string(ctx)?.encode_utf8(false).to_string();
     check_header_name(ctx, &name)?;
 
     match h.list.borrow().get(&name) {
@@ -721,12 +688,7 @@ fn js_headers_get(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 fn js_headers_has(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let this = cc.this();
     let h = get_headers(ctx, &this)?;
-    let name = cc
-        .arg(0)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+    let name = cc.arg(0).to_string(ctx)?.encode_utf8(false).to_string();
     check_header_name(ctx, &name)?;
     Ok(JSValue::from(h.list.borrow().has(&name)))
 }
@@ -736,18 +698,8 @@ fn js_headers_set(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let guard = get_headers(ctx, &this)?.guard;
     check_mutable(ctx, guard)?;
     let h = get_headers_mut(ctx, &mut this)?;
-    let name = cc
-        .arg(0)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
-    let value = cc
-        .arg(1)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+    let name = cc.arg(0).to_string(ctx)?.encode_utf8(false).to_string();
+    let value = cc.arg(1).to_string(ctx)?.encode_utf8(false).to_string();
     check_header_name(ctx, &name)?;
     check_header_value(ctx, &value)?;
     // `Set-Cookie` values are validated at storage time (NUL/LF/CR are rejected).

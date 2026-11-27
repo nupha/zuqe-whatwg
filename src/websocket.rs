@@ -42,7 +42,7 @@ fn base_url(ctx: &mut ScopedContext) -> Option<url::Url> {
             return None;
         }
         match v.to_string(ctx) {
-            Ok(s) => Some(s.content().encode_utf8(false).to_string()),
+            Ok(s) => Some(s.encode_utf8(false).to_string()),
             Err(_) => {
                 let _ = ctx.take_exception();
                 None
@@ -579,7 +579,7 @@ fn parse_protocols(
         return Ok((protocols, target_space));
     }
     if val.is_string() {
-        protocols.push(val.to_string(ctx)?.content().encode_utf8(false).to_string());
+        protocols.push(val.to_string(ctx)?.encode_utf8(false).to_string());
         return Ok((protocols, target_space));
     }
     if val.is_array(ctx).unwrap_or(false) {
@@ -589,7 +589,7 @@ fn parse_protocols(
             .to_i32() as usize;
         for i in 0..len {
             let v = val.get_property_str(ctx, &i.to_string())?;
-            protocols.push(v.to_string(ctx)?.content().encode_utf8(false).to_string());
+            protocols.push(v.to_string(ctx)?.encode_utf8(false).to_string());
         }
         return Ok((protocols, target_space));
     }
@@ -603,17 +603,17 @@ fn parse_protocols(
             let len = pv.get_property_str(ctx, "length")?.to_number(ctx)?.to_i32() as usize;
             for i in 0..len {
                 let v = pv.get_property_str(ctx, &i.to_string())?;
-                protocols.push(v.to_string(ctx)?.content().encode_utf8(false).to_string());
+                protocols.push(v.to_string(ctx)?.encode_utf8(false).to_string());
             }
         }
         let tv = val.get_property_str(ctx, "targetAddressSpace")?;
         if !tv.is_undefined_or_null() {
-            target_space = Some(tv.to_string(ctx)?.content().encode_utf8(false).to_string());
+            target_space = Some(tv.to_string(ctx)?.encode_utf8(false).to_string());
         }
         return Ok((protocols, target_space));
     }
     // Other primitives coerce to DOMString.
-    protocols.push(val.to_string(ctx)?.content().encode_utf8(false).to_string());
+    protocols.push(val.to_string(ctx)?.encode_utf8(false).to_string());
     Ok((protocols, target_space))
 }
 
@@ -622,12 +622,7 @@ fn js_ws_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     if cc.length() < 1 {
         return Err(ctx.throw_type_error("Failed to construct 'WebSocket': 1 argument required"));
     }
-    let url_str = cc
-        .arg(0)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+    let url_str = cc.arg(0).to_string(ctx)?.encode_utf8(false).to_string();
     // Parse with the document/base URL per the WebSocket constructor steps.
     let parsed = match url::Url::parse(&url_str) {
         Ok(u) => u,
@@ -975,7 +970,7 @@ fn js_setter(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         // silently ignored (WPT binaryType-wrong-value).
         WS_BINARY_TYPE => {
             let s = cc.arg(0).to_string(ctx)?;
-            let s = s.content().encode_utf8(false);
+            let s = s.encode_utf8(false);
             if s.eq("blob") {
                 ws.binary_type_blob = true;
             } else if s.eq("arraybuffer") {
@@ -1052,11 +1047,7 @@ fn js_send(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     };
     if tx.is_some() {
         if data.is_string() {
-            let text = data
-                .to_string(ctx)?
-                .content()
-                .encode_utf8(false)
-                .to_string();
+            let text = data.to_string(ctx)?.encode_utf8(false).to_string();
             let n = text.len();
             enqueue(&events, WsCmd::SendText(text), n);
         } else if let Some(dv) = data.as_object_DataView() {
@@ -1075,11 +1066,7 @@ fn js_send(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             let n = b.len();
             enqueue(&events, WsCmd::SendBinary(b), n);
         } else {
-            let text = data
-                .to_string(ctx)?
-                .content()
-                .encode_utf8(false)
-                .to_string();
+            let text = data.to_string(ctx)?.encode_utf8(false).to_string();
             let n = text.len();
             enqueue(&events, WsCmd::SendText(text), n);
         }
@@ -1104,12 +1091,7 @@ fn js_close(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         code = Some(c as u16);
     }
     if cc.length() > 1 && !cc.arg(1).is_undefined() {
-        reason = cc
-            .arg(1)
-            .to_string(ctx)?
-            .content()
-            .encode_utf8(false)
-            .to_string();
+        reason = cc.arg(1).to_string(ctx)?.encode_utf8(false).to_string();
         if reason.as_bytes().len() > 123 {
             return Err(throw_dom_exception(
                 ctx,
@@ -1150,12 +1132,7 @@ fn js_add_event_listener(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     if cc.length() < 2 {
         return Ok(JSValue::UNDEFINED);
     }
-    let t = cc
-        .arg(0)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+    let t = cc.arg(0).to_string(ctx)?.encode_utf8(false).to_string();
     let cb = cc.arg(1);
     // Per EventTarget: a non-callable listener is ignored, not an error.
     if !cb.is_callable() {
@@ -1176,12 +1153,7 @@ fn js_remove_event_listener(ctx: &mut ScopedContext, cc: CallContext) -> JSResul
     if cc.length() < 2 {
         return Ok(JSValue::UNDEFINED);
     }
-    let t = cc
-        .arg(0)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+    let t = cc.arg(0).to_string(ctx)?.encode_utf8(false).to_string();
     let cb = cc.arg(1);
     let mut this = cc.this();
     let ws = get_ws_mut(ctx, &mut this)?;
@@ -1191,7 +1163,7 @@ fn js_remove_event_listener(ctx: &mut ScopedContext, cc: CallContext) -> JSResul
 fn js_dispatch_event(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let ev = cc.arg(0);
     let type_ = match ev.get_property_str(ctx, "type") {
-        Ok(t) if t.is_string() => t.to_string(ctx)?.content().encode_utf8(false).to_string(),
+        Ok(t) if t.is_string() => t.to_string(ctx)?.encode_utf8(false).to_string(),
         _ => return Ok(JSValue::from(false)),
     };
     if !matches!(type_.as_str(), "open" | "message" | "error" | "close") {
@@ -1355,10 +1327,7 @@ mod tests {
             "#,
             |_cx, v| {
                 let s = v.to_string(_cx).map_err(|_| -1)?;
-                assert_eq!(
-                    s.content().encode_utf8(false).to_string(),
-                    "0,1,2,3,0,1,2,3"
-                );
+                assert_eq!(s.encode_utf8(false).to_string(), "0,1,2,3,0,1,2,3");
                 Ok(())
             },
         );
@@ -1376,7 +1345,7 @@ mod tests {
             |cx, v| {
                 let s = v.to_string(cx).map_err(|_| -1)?;
                 assert_eq!(
-                    s.content().encode_utf8(false).to_string(),
+                    s.encode_utf8(false).to_string(),
                     "SyntaxError:12",
                     "an unsupported scheme must be a SyntaxError DOMException"
                 );
@@ -1400,7 +1369,7 @@ mod tests {
             |cx, v| {
                 let s = v.to_string(cx).map_err(|_| -1)?;
                 assert_eq!(
-                    s.content().encode_utf8(false).to_string(),
+                    s.encode_utf8(false).to_string(),
                     "InvalidAccessError:15|InvalidAccessError:15|InvalidAccessError:15|InvalidAccessError:15"
                 );
                 Ok(())
@@ -1421,7 +1390,7 @@ mod tests {
             |cx, v| {
                 let s = v.to_string(cx).map_err(|_| -1)?;
                 assert_eq!(
-                    s.content().encode_utf8(false).to_string(),
+                    s.encode_utf8(false).to_string(),
                     "SyntaxError:12",
                     "a 124-byte reason exceeds the 123-byte limit"
                 );
@@ -1447,7 +1416,7 @@ mod tests {
             |cx, v| {
                 let s = v.to_string(cx).map_err(|_| -1)?;
                 assert_eq!(
-                    s.content().encode_utf8(false).to_string(),
+                    s.encode_utf8(false).to_string(),
                     "close-ok|closing|ext-empty"
                 );
                 Ok(())
@@ -1474,7 +1443,7 @@ mod tests {
             |cx, v| {
                 let s = v.to_string(cx).map_err(|_| -1)?;
                 assert_eq!(
-                    s.content().encode_utf8(false).to_string(),
+                    s.encode_utf8(false).to_string(),
                     "c|false",
                     "the remaining listener fires and an unknown type is not dispatched"
                 );
@@ -1554,11 +1523,7 @@ mod tests {
             ctx.with_root_scope(|mut cx| -> Result<String, i32> {
                 let msg = cx.global_obj().get_property_str(&mut cx, "__err")?;
                 let code = cx.global_obj().get_property_str(&mut cx, "__code")?;
-                let text = msg
-                    .to_string(&mut cx)?
-                    .content()
-                    .encode_utf8(false)
-                    .to_string();
+                let text = msg.to_string(&mut cx)?.encode_utf8(false).to_string();
                 let c = code.to_number(&mut cx)?.to_i32();
                 Ok(format!("{text}|{c}"))
             })

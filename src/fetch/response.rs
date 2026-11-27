@@ -385,7 +385,7 @@ fn js_response_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult
             }
             let st = o.get_property_str(ctx, "statusText")?;
             if !st.is_undefined() {
-                let text = st.to_string(ctx)?.content().encode_utf8(false).to_string();
+                let text = st.to_string(ctx)?.encode_utf8(false).to_string();
                 // reason-phrase = *( HTAB / SP / VCHAR ), extended to the whole
                 // Latin-1 range (0x80-0xFF) per the fetch spec's ByteString
                 // statusText. 0x7F (DEL) and control chars (<= 0x1F) stay invalid.
@@ -482,12 +482,7 @@ fn js_response_static_redirect(ctx: &mut ScopedContext, cc: CallContext) -> JSRe
     if cc.length() < 1 {
         return Err(ctx.throw_type_error("Response.redirect requires a url"));
     }
-    let url = cc
-        .arg(0)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+    let url = cc.arg(0).to_string(ctx)?.encode_utf8(false).to_string();
 
     // Per WHATWG fetch, redirect() parses the url against the current base URL
     // and only throws TypeError when that fails. A relative url like "/" is
@@ -561,7 +556,7 @@ fn js_response_static_json(ctx: &mut ScopedContext, cc: CallContext) -> JSResult
 
         let st = o.get_property_str(ctx, "statusText")?;
         if !st.is_undefined() {
-            status_text = st.to_string(ctx)?.content().encode_utf8(false).to_string();
+            status_text = st.to_string(ctx)?.encode_utf8(false).to_string();
         }
 
         let mut h = o.get_property_str(ctx, "headers")?;
@@ -579,7 +574,7 @@ fn js_response_static_json(ctx: &mut ScopedContext, cc: CallContext) -> JSResult
     let Some(s) = json_val.as_string(false) else {
         return Err(ctx.throw_type_error("Response.json: data is not JSON-serializable"));
     };
-    let json_str = s.content().encode_utf8(false).to_string();
+    let json_str = s.encode_utf8(false).to_string();
 
     if !header_list.has("content-type") {
         header_list.set("Content-Type", "application/json");

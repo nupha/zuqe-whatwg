@@ -58,20 +58,12 @@ fn js_dom_exception_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSR
     let new_target = cc.this();
 
     let message = if cc.length() > 0 {
-        cc.arg(0)
-            .to_string(ctx)?
-            .content()
-            .encode_utf8(false)
-            .to_string()
+        cc.arg(0).to_string(ctx)?.encode_utf8(false).to_string()
     } else {
         String::new()
     };
     let name = if cc.length() > 1 {
-        cc.arg(1)
-            .to_string(ctx)?
-            .content()
-            .encode_utf8(false)
-            .to_string()
+        cc.arg(1).to_string(ctx)?.encode_utf8(false).to_string()
     } else {
         String::from("Error")
     };

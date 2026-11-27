@@ -209,11 +209,7 @@ fn js_signal_add_event_listener(ctx: &mut ScopedContext, cc: CallContext) -> JSR
     }
 
     let event = cc.arg(0);
-    let type_name = event
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+    let type_name = event.to_string(ctx)?.encode_utf8(false).to_string();
 
     let cb = if cc.length() > 1 {
         cc.arg(1)
@@ -239,11 +235,7 @@ fn js_signal_remove_event_listener(ctx: &mut ScopedContext, cc: CallContext) -> 
     }
 
     let event = cc.arg(0);
-    let type_name = event
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+    let type_name = event.to_string(ctx)?.encode_utf8(false).to_string();
 
     let cb = cc.arg(1);
     signal
@@ -811,4 +803,3 @@ pub(crate) fn make_default_signal(ctx: &mut ScopedContext) -> JSResult {
     }));
     new_signal(ctx, inner)
 }
-

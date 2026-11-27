@@ -70,7 +70,7 @@ pub(crate) fn body_to_bytes(ctx: &mut ScopedContext, val: &JSValue) -> Result<Ve
         return Ok(ab.payload().with_bytes(|b| b.to_vec()));
     }
     let s = val.to_string(ctx)?;
-    Ok(s.content().encode_utf8(false).as_bytes().to_vec())
+    Ok(s.encode_utf8(false).as_bytes().to_vec())
 }
 
 /// WHATWG fetch "extract a body": the body's source determines a default

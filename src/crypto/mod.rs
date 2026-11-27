@@ -83,13 +83,13 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
 /// `name` member) to its normalized (ASCII-uppercased) algorithm name.
 pub(crate) fn algorithm_name(ctx: &mut ScopedContext, alg: &JSValue) -> Result<String, i32> {
     let name = if let Some(s) = alg.as_string(false) {
-        s.content().encode_utf8(false).to_string()
+        s.encode_utf8(false).to_string()
     } else if let Some(obj) = alg.as_object() {
         let n = obj.get_property_str(ctx, "name")?;
         if n.is_undefined() {
             return Err(ctx.throw_type_error("algorithm name is required"));
         }
-        n.to_string(ctx)?.content().encode_utf8(false).to_string()
+        n.to_string(ctx)?.encode_utf8(false).to_string()
     } else {
         return Err(
             ctx.throw_type_error("algorithm must be a string or an object with a name member")
@@ -145,7 +145,7 @@ pub(crate) fn get_key_usages(ctx: &mut ScopedContext, val: &JSValue) -> Result<V
         .map_err(|_| ctx.throw_type_error("keyUsages must be a sequence of KeyUsage"))?;
     let mut out = Vec::new();
     for v in arr.payload().values() {
-        out.push(v.to_string(ctx)?.content().encode_utf8(false).to_string());
+        out.push(v.to_string(ctx)?.encode_utf8(false).to_string());
     }
     Ok(out)
 }
@@ -340,7 +340,7 @@ fn js_crypto_random_uuid(ctx: &mut ScopedContext, _cc: CallContext) -> JSResult 
 fn js_crypto_sha256_hex(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let arg = cc.arg(0);
     let bytes = if let Some(s) = arg.as_string(false) {
-        s.content().encode_utf8(false).as_bytes().to_vec()
+        s.encode_utf8(false).as_bytes().to_vec()
     } else {
         get_buffer_source_bytes(ctx, &arg)?
     };

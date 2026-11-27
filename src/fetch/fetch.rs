@@ -133,17 +133,9 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     } else if !input.is_undefined_or_null() {
         let href = input.get_property_str(ctx, "href")?;
         if !href.is_undefined() {
-            url_str = href
-                .to_string(ctx)?
-                .content()
-                .encode_utf8(false)
-                .to_string();
+            url_str = href.to_string(ctx)?.encode_utf8(false).to_string();
         } else {
-            url_str = input
-                .to_string(ctx)?
-                .content()
-                .encode_utf8(false)
-                .to_string();
+            url_str = input.to_string(ctx)?.encode_utf8(false).to_string();
         }
     }
     // Fetch spec: the request URL is serialized "with the exclude fragment
@@ -179,7 +171,7 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         }
         let m = o.get_property_str(ctx, "method")?;
         if !m.is_undefined() {
-            let raw = m.to_string(ctx)?.content().encode_utf8(false).to_string();
+            let raw = m.to_string(ctx)?.encode_utf8(false).to_string();
             method = normalize_method(&raw);
         }
         let mut h = o.get_property_str(ctx, "headers")?;
@@ -192,13 +184,7 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         let duplex = o.get_property_str(ctx, "duplex")?;
         let duplex = match duplex.is_undefined() {
             true => None,
-            false => Some(
-                duplex
-                    .to_string(ctx)?
-                    .content()
-                    .encode_utf8(false)
-                    .to_string(),
-            ),
+            false => Some(duplex.to_string(ctx)?.encode_utf8(false).to_string()),
         };
 
         let b = o.get_property_str(ctx, "body")?;
@@ -233,7 +219,7 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 
         let r = o.get_property_str(ctx, "redirect")?;
         if !r.is_undefined() {
-            redirect = r.to_string(ctx)?.content().encode_utf8(false).to_string();
+            redirect = r.to_string(ctx)?.encode_utf8(false).to_string();
         }
 
         // Per Fetch spec, an *explicit* `signal: null` in the init clears any
@@ -261,9 +247,7 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             if v.is_undefined() {
                 Ok(None)
             } else {
-                Ok(Some(
-                    v.to_string(ctx)?.content().encode_utf8(false).to_string(),
-                ))
+                Ok(Some(v.to_string(ctx)?.encode_utf8(false).to_string()))
             }
         };
         if let Some(v) = read_str(o, "credentials")? {

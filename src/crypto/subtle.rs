@@ -484,9 +484,7 @@ fn jwk_member(ctx: &mut ScopedContext, jwk: &Object, name: &str) -> Result<Optio
     if v.is_undefined() {
         Ok(None)
     } else {
-        Ok(Some(
-            v.to_string(ctx)?.content().encode_utf8(false).to_string(),
-        ))
+        Ok(Some(v.to_string(ctx)?.encode_utf8(false).to_string()))
     }
 }
 
@@ -639,12 +637,7 @@ fn subtle_import_key(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     if cc.length() < 5 {
         return Err(ctx.throw_type_error("importKey() requires 5 arguments"));
     }
-    let format = cc
-        .arg(0)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+    let format = cc.arg(0).to_string(ctx)?.encode_utf8(false).to_string();
     if format != "raw" && format != "jwk" {
         return Err(throw_dom_exception(
             ctx,
@@ -783,12 +776,7 @@ fn subtle_export_key(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     if cc.length() < 2 {
         return Err(ctx.throw_type_error("exportKey() requires 2 arguments"));
     }
-    let format = cc
-        .arg(0)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+    let format = cc.arg(0).to_string(ctx)?.encode_utf8(false).to_string();
     let key_val = cc.arg(1);
     let key = JSCryptoKey::payload_of(&key_val)
         .ok_or_else(|| ctx.throw_type_error("key must be a CryptoKey"))?;

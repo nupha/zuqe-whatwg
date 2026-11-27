@@ -689,7 +689,7 @@ fn js_readable_stream_get_reader(ctx: &mut ScopedContext, cc: CallContext) -> JS
         let mode = options.get_property_str(ctx, "mode")?;
         if mode.is_undefined() {
             false
-        } else if mode.to_string(ctx)?.content().encode_utf8(false).as_ref() == "byob" {
+        } else if mode.to_string(ctx)?.encode_utf8(false).as_ref() == "byob" {
             true
         } else {
             return Err(ctx.throw_type_error("`mode` must be undefined or \"byob\""));

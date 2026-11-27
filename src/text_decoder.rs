@@ -72,7 +72,7 @@ fn js_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     // Parse encoding
     let encoding = if cc.length() > 0 {
         let enc_str = cc.arg(0).to_string(ctx)?;
-        let enc_name = enc_str.content().encode_utf8(false).to_string();
+        let enc_name = enc_str.encode_utf8(false).to_string();
         Encoding::from_str(&enc_name)
             .ok_or_else(|| ctx.throw_range_error(&format!("Unsupported encoding: {}", enc_name)))?
     } else {

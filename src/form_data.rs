@@ -16,8 +16,7 @@ use std::cell::RefCell;
 use zuqe::{
     Array, Atom, CallContext, ClassCtorDef, FieldDef, GcBind, JS_CLASS_ITERATOR, JS_PROP_C_W_E,
     JSIteratorKindEnum, JSResult, JSValue, Object, ScopedContext, WriteBarrier, WriteBarrierVec,
-    def_native_object,
-    gc_lite::GcTrace,
+    def_native_object, gc_lite::GcTrace,
 };
 
 use crate::blob::{blob_bytes_of, blob_from_bytes, blob_type_of};
@@ -101,14 +100,14 @@ fn make_entry(
 ) -> Result<EntryValue, i32> {
     if blob_bytes_of(&value).is_none() {
         let s = value.to_string(ctx)?;
-        return Ok(EntryValue::Str(s.content().encode_utf8(false).to_string()));
+        return Ok(EntryValue::Str(s.encode_utf8(false).to_string()));
     }
 
     // A `Blob` entry: the filename defaults to "blob" unless one is supplied.
     let filename = match filename_arg {
         Some(f) if !f.is_undefined() => {
             let s = f.to_string(ctx)?;
-            s.content().encode_utf8(false).to_string()
+            s.encode_utf8(false).to_string()
         }
         _ => DEFAULT_BLOB_FILENAME.to_string(),
     };
@@ -132,7 +131,7 @@ fn entry_to_js(ctx: &mut ScopedContext, entry: &EntryValue) -> JSResult {
 /// Read argument 0 as the entry name (stringified per WebIDL `USVString`).
 fn arg_name(ctx: &mut ScopedContext, cc: &CallContext) -> Result<String, i32> {
     let s = cc.arg(0).to_string(ctx)?;
-    Ok(s.content().encode_utf8(false).to_string())
+    Ok(s.encode_utf8(false).to_string())
 }
 
 // ---------------------------------------------------------------------------

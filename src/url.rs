@@ -16,8 +16,7 @@ use std::{
 use url::Url;
 use zuqe::{
     Array, CallContext, ClassCtorDef, FieldDef, JSResult, JSValue, Object, ScopedContext,
-    WriteBarrier, def_native_object,
-    gc_lite::GcTrace,
+    WriteBarrier, def_native_object, gc_lite::GcTrace,
 };
 
 use crate::blob::BlobPayload;
@@ -60,11 +59,11 @@ fn js_url_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     }
 
     let url_str = cc.arg(0).to_string(ctx)?;
-    let url_text = url_str.content().encode_utf8(false).to_string();
+    let url_text = url_str.encode_utf8(false).to_string();
 
     let parsed = if cc.length() >= 2 {
         let base_str = cc.arg(1).to_string(ctx)?;
-        let base_text = base_str.content().encode_utf8(false).to_string();
+        let base_text = base_str.encode_utf8(false).to_string();
         let base = Url::parse(&base_text)
             .map_err(|_| ctx.throw_type_error("Failed to construct 'URL': Invalid base URL"))?;
         base.join(&url_text)
@@ -150,7 +149,7 @@ fn js_url_setter(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let this = cc.this();
     let url = get_url(ctx, &this)?;
     let val = cc.arg(0).to_string(ctx)?;
-    let text = val.content().encode_utf8(false).to_string();
+    let text = val.encode_utf8(false).to_string();
 
     match cc.magic() as i16 {
         URL_HREF => {
@@ -278,7 +277,7 @@ fn js_url_create_object_url(ctx: &mut ScopedContext, cc: CallContext) -> JSResul
 fn js_url_revoke_object_url(_ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let arg = cc.arg(0);
     if let Some(s) = arg.as_string(false) {
-        let key = s.content().encode_utf8(false);
+        let key = s.encode_utf8(false);
         BLOB_URLS.lock().unwrap().remove(key.as_ref());
     }
     Ok(JSValue::UNDEFINED)
@@ -334,7 +333,7 @@ fn js_sp_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     } else {
         let arg = cc.arg(0);
         if let Some(s) = arg.as_string(true) {
-            let text = s.content().encode_utf8(false).to_string();
+            let text = s.encode_utf8(false).to_string();
             text.strip_prefix('?').unwrap_or(&text).to_string()
         } else if let Some(mut o) = arg.as_object() {
             let pks = o.get_own_property_names(
@@ -345,9 +344,9 @@ fn js_sp_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             for pk in pks.iter() {
                 let key_v = pk.atom.to_value(ctx)?;
                 let key_r = key_v.to_string(ctx)?;
-                let k = key_r.content().encode_utf8(false).to_string();
+                let k = key_r.encode_utf8(false).to_string();
                 let val = o.get_property(ctx, pk.atom)?;
-                let v = val.to_string(ctx)?.content().encode_utf8(false).to_string();
+                let v = val.to_string(ctx)?.encode_utf8(false).to_string();
                 let encoded_k =
                     url::form_urlencoded::byte_serialize(k.as_bytes()).collect::<String>();
                 let encoded_v =
@@ -383,8 +382,8 @@ fn js_sp_append(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let sp = get_sp(ctx, &this)?;
     let name = cc.arg(0).to_string(ctx)?;
     let value = cc.arg(1).to_string(ctx)?;
-    let n = name.content().encode_utf8(false);
-    let v = value.content().encode_utf8(false);
+    let n = name.encode_utf8(false);
+    let v = value.encode_utf8(false);
     let encoded_n = url::form_urlencoded::byte_serialize(n.as_bytes()).collect::<String>();
     let encoded_v = url::form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>();
 
@@ -403,7 +402,7 @@ fn js_sp_delete(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let this = cc.this();
     let sp = get_sp(ctx, &this)?;
     let name = cc.arg(0).to_string(ctx)?;
-    let n = name.content().encode_utf8(false).to_string();
+    let n = name.encode_utf8(false).to_string();
 
     let query = sp_get_query(sp);
     let pairs: Vec<String> = url::form_urlencoded::parse(query.as_bytes())
@@ -419,7 +418,7 @@ fn js_sp_get(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let this = cc.this();
     let sp = get_sp(ctx, &this)?;
     let name = cc.arg(0).to_string(ctx)?;
-    let n = name.content().encode_utf8(false).to_string();
+    let n = name.encode_utf8(false).to_string();
 
     let query = sp_get_query(sp);
     for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
@@ -437,7 +436,7 @@ fn js_sp_get_all(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let this = cc.this();
     let sp = get_sp(ctx, &this)?;
     let name = cc.arg(0).to_string(ctx)?;
-    let n = name.content().encode_utf8(false).to_string();
+    let n = name.encode_utf8(false).to_string();
 
     let query = sp_get_query(sp);
     let values: Vec<JSValue> = url::form_urlencoded::parse(query.as_bytes())
@@ -456,7 +455,7 @@ fn js_sp_has(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let this = cc.this();
     let sp = get_sp(ctx, &this)?;
     let name = cc.arg(0).to_string(ctx)?;
-    let n = name.content().encode_utf8(false).to_string();
+    let n = name.encode_utf8(false).to_string();
 
     let query = sp_get_query(sp);
     let found = url::form_urlencoded::parse(query.as_bytes()).any(|(k, _)| n.eq(&k));
@@ -469,8 +468,8 @@ fn js_sp_set(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let sp = get_sp(ctx, &this)?;
     let name = cc.arg(0).to_string(ctx)?;
     let value = cc.arg(1).to_string(ctx)?;
-    let n = name.content().encode_utf8(false);
-    let v = value.content().encode_utf8(false);
+    let n = name.encode_utf8(false);
+    let v = value.encode_utf8(false);
     let encoded_n = url::form_urlencoded::byte_serialize(n.as_bytes()).collect::<String>();
     let encoded_v = url::form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>();
 
@@ -681,7 +680,7 @@ def_native_object!(
 /// `path.fileURLToPath`; any other value throws a TypeError.
 pub fn url_arg_to_str(ctx: &mut ScopedContext, val: &JSValue) -> Result<String, i32> {
     if let Some(s) = val.as_string(false) {
-        return Ok(s.content().encode_utf8(false).to_string());
+        return Ok(s.encode_utf8(false).to_string());
     }
     if let Some(p) = JSURL::payload_of(val) {
         return Ok(p.shared.borrow().as_str().to_string());

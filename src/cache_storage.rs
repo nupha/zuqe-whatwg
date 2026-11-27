@@ -13,9 +13,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use zuqe::{
     Array, CallContext, ClassCtorDef, FieldDef, JSResult, JSValue, ScopedContext,
-    builtins::promise::Promise,
-    builtins::typed_array::TypedArray,
-    def_native_object,
+    builtins::promise::Promise, builtins::typed_array::TypedArray, def_native_object,
 };
 
 use crate::fetch::{request::JSRequest, response::JSResponse};
@@ -83,7 +81,7 @@ fn snapshot_request_info(ctx: &mut ScopedContext, val: &JSValue) -> Result<Reque
     if let Some(s) = val.as_string(false) {
         return Ok(RequestSnapshot {
             method: "GET".to_string(),
-            url: s.content().encode_utf8(false).to_string(),
+            url: s.encode_utf8(false).to_string(),
         });
     }
     snapshot_request(ctx, val)
@@ -147,12 +145,7 @@ fn js_cache_storage_open(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let this = cc.this();
     let p = JSCacheStorage::payload_of(&this)
         .ok_or_else(|| ctx.throw_type_error("not a CacheStorage instance"))?;
-    let name = cc
-        .arg(0)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+    let name = cc.arg(0).to_string(ctx)?.encode_utf8(false).to_string();
     let stores = p.stores.clone();
     {
         let mut s = stores.borrow_mut();
@@ -166,12 +159,7 @@ fn js_cache_storage_has(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let this = cc.this();
     let p = JSCacheStorage::payload_of(&this)
         .ok_or_else(|| ctx.throw_type_error("not a CacheStorage instance"))?;
-    let name = cc
-        .arg(0)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+    let name = cc.arg(0).to_string(ctx)?.encode_utf8(false).to_string();
     let has = p.stores.borrow().contains_key(&name);
     Promise::from_resolve_value(ctx, JSValue::from(has)).map(JSValue::from)
 }
@@ -180,12 +168,7 @@ fn js_cache_storage_delete(ctx: &mut ScopedContext, cc: CallContext) -> JSResult
     let this = cc.this();
     let p = JSCacheStorage::payload_of(&this)
         .ok_or_else(|| ctx.throw_type_error("not a CacheStorage instance"))?;
-    let name = cc
-        .arg(0)
-        .to_string(ctx)?
-        .content()
-        .encode_utf8(false)
-        .to_string();
+    let name = cc.arg(0).to_string(ctx)?.encode_utf8(false).to_string();
     let removed = p.stores.borrow_mut().remove(&name).is_some();
     Promise::from_resolve_value(ctx, JSValue::from(removed)).map(JSValue::from)
 }
