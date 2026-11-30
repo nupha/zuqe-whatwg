@@ -25,6 +25,12 @@ interface BlobPropertyBag {
  * Slicing shares the underlying buffer without copying.
  */
 declare class Blob {
+  /**
+   * @param blobParts - Array of parts. Only real arrays are read; a non-array
+   *   (even an array-like or iterable) yields an empty blob.
+   * @param options - `type` and `endings` (validated only; both endings behave
+   *   the same).
+   */
   constructor(blobParts?: BlobPart[], options?: BlobPropertyBag);
   /** Size of the blob contents in bytes. */
   readonly size: number;
@@ -41,9 +47,9 @@ declare class Blob {
   slice(start?: number, end?: number, contentType?: string): Blob;
   /** Read the entire blob as an `ArrayBuffer`. */
   arrayBuffer(): Promise<ArrayBuffer>;
-  /** Decode the entire blob as UTF-8 text. */
+  /** Decode the entire blob as UTF-8 text (invalid bytes become U+FFFD). */
   text(): Promise<string>;
-  /** Read the entire blob as a `Uint8Array`. */
+  /** Read the entire blob as a `Uint8Array` (a fresh copy each call). */
   bytes(): Promise<Uint8Array>;
   /** Return a `ReadableStream` over the blob's bytes. */
   stream(): ReadableStream<Uint8Array>;

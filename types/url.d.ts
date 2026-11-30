@@ -54,6 +54,10 @@ declare class URL {
 
 /**
  * Parse and manipulate URL query strings per the WHATWG URL Standard.
+ *
+ * Iteration is partial in this runtime: `forEach` works and applies the
+ * `[name, value]` pairs, but `entries()`, `keys()` and `values()` throw a
+ * `TypeError` ("not yet implemented").
  */
 declare class URLSearchParams {
   constructor(init?: string | Record<string, string> | URLSearchParams);
@@ -80,10 +84,10 @@ declare class URLSearchParams {
   forEach(
     callback: (value: string, key: string, parent: URLSearchParams) => void,
   ): void;
-  /** Get an iterator over all key-value pairs. */
+  /** Get an iterator over all key-value pairs. Not implemented: throws `TypeError`. */
   entries(): IterableIterator<[string, string]>;
-  /** Get an iterator over all keys. */
+  /** Get an iterator over all keys. Not implemented: throws `TypeError`. */
   keys(): IterableIterator<string>;
-  /** Get an iterator over all values. */
+  /** Get an iterator over all values. Not implemented: throws `TypeError`. */
   values(): IterableIterator<string>;
 }

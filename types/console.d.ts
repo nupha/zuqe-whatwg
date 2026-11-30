@@ -19,8 +19,15 @@ declare namespace console {
   function count(label?: string): void;
   function countReset(label?: string): void;
   function time(label?: string): void;
-  function timeLog(label: string, ...args: any[]): void;
-  function timeEnd(label: string): void;
+  /**
+   * Log the elapsed time for `label` (default `"default"`). If the label has no
+   * running timer, prints a "Timer '<label>' does not exist" diagnostic.
+   */
+  function timeLog(label?: string, ...args: any[]): void;
+  /**
+   * Stop the timer for `label` (default `"default"`) and log its elapsed time.
+   */
+  function timeEnd(label?: string): void;
   function group(...args: any[]): void;
   function groupCollapsed(...args: any[]): void;
   function groupEnd(): void;

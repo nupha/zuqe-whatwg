@@ -6,6 +6,15 @@
 // ReadableStream
 // ---------------------------------------------------------------------------
 
+/** Options shared by `pipeTo()` and `pipeThrough()`. */
+interface PipeOptions {
+  preventClose?: boolean;
+  preventAbort?: boolean;
+  preventCancel?: boolean;
+  /** Pipe cancellation signal; a non-signal value rejects with a `TypeError`. */
+  signal?: AbortSignal;
+}
+
 /** WhatWG ReadableStream — a source of data that can be read chunk by chunk. */
 declare class ReadableStream<T = any> {
   constructor(
@@ -16,7 +25,7 @@ declare class ReadableStream<T = any> {
   /** Whether the stream is locked to a reader. */
   readonly locked: boolean;
 
-  /** Stream state. */
+  /** Stream state (runtime extension; not part of the WHATWG API). */
   readonly state: "readable" | "closed" | "errored";
 
   /** Create a reader and lock the stream. */
@@ -28,28 +37,17 @@ declare class ReadableStream<T = any> {
    */
   getReader(options: { mode: "byob" }): ReadableStreamBYOBReader;
 
-  /** Cancel the stream, optionally with a reason. */
+  /** Cancel the stream, optionally with a reason. Rejects with a `TypeError` if the stream is locked. */
   cancel(reason?: any): Promise<void>;
 
   /** Pipe the stream through a transform and into a writable destination. */
   pipeThrough<R>(
     transform: { readable: ReadableStream<R>; writable: WritableStream<T> },
-    options?: {
-      preventClose?: boolean;
-      preventAbort?: boolean;
-      preventCancel?: boolean;
-    },
+    options?: PipeOptions,
   ): ReadableStream<R>;
 
-  /** Pipe the stream to a writable stream. */
-  pipeTo(
-    dest: WritableStream<T>,
-    options?: {
-      preventClose?: boolean;
-      preventAbort?: boolean;
-      preventCancel?: boolean;
-    },
-  ): Promise<void>;
+  /** Pipe the stream to a writable stream (rejects rather than throwing). */
+  pipeTo(dest: WritableStream<T>, options?: PipeOptions): Promise<void>;
 
   /** Split the stream into two independent branches. */
   tee(): [ReadableStream<T>, ReadableStream<T>];
@@ -60,7 +58,7 @@ declare class ReadableStream<T = any> {
   /** Async iterator over stream chunks (spans multiple reads). */
   [Symbol.asyncIterator](): AsyncIterableIterator<T>;
 
-  /** Convert an iterable (sync or async) of chunks into a stream. */
+  /** Convert an iterable (sync or async) of chunks into a stream; the source must be an object. */
   static from<R>(
     asyncIterable: AsyncIterable<R> | Iterable<R>,
   ): ReadableStream<R>;
@@ -70,8 +68,16 @@ declare class ReadableStream<T = any> {
 interface UnderlyingSource<T = any> {
   start?: (controller: ReadableStreamDefaultController<T>) => void;
   pull?: (controller: ReadableStreamDefaultController<T>) => void;
-  cancel?: (reason: any) => void;
-  type?: "bytes";
+  cancel?: (reason?: any) => void;
+  /**
+   * `"bytes"` selects a byte stream (BYOB-readable). `"owning"` is treated as
+   * a non-byte (default) stream; any other value throws a `TypeError`.
+   */
+  type?: "bytes" | "owning";
+  /**
+   * Byte-stream chunk size hint (only read for `type: "bytes"`). `0` throws a
+   * `TypeError`; otherwise the number is truncated to an unsigned integer.
+   */
   autoAllocateChunkSize?: number;
 }
 
@@ -107,7 +113,7 @@ declare class ReadableStreamBYOBReader {
     options?: { min?: number },
   ): Promise<ReadableStreamReadResult<Uint8Array>>;
 
-  /** Cancel the stream. */
+  /** Cancel the stream (rejects with a `TypeError` if the reader was released). */
   cancel(reason?: any): Promise<void>;
 
   /** Release the lock. */
@@ -129,6 +135,12 @@ declare class ReadableStreamDefaultController<T = any> {
 
   /** Enqueue a chunk. */
   enqueue(chunk: T): void;
+  /**
+   * Runtime extension: `enqueue(chunk, { transfer })` on an `"owning"` stream
+   * neuters the listed buffers and enqueues the transferred copy. `transfer`
+   * on a non-owning stream throws a `TypeError`.
+   */
+  enqueue(chunk: T, options: { transfer?: ArrayBuffer[] }): void;
 
   /** Close the stream (no more data). */
   close(): void;
@@ -194,10 +206,14 @@ declare class WritableStream<T = any> {
   /** Create a writer and lock the stream. */
   getWriter(): WritableStreamDefaultWriter<T>;
 
-  /** Abort the stream with a reason. */
+  /**
+   * Abort the stream with a reason. Rejects with a `TypeError` when the stream
+   * is already locked (another writer holds it); the underlying sink's
+   * `abort(reason)` then runs.
+   */
   abort(reason?: any): Promise<void>;
 
-  /** Close and signal no more writes. */
+  /** Close and signal no more writes. Rejects with a `TypeError` if the stream is locked. */
   close(): Promise<void>;
 }
 
@@ -206,8 +222,12 @@ interface UnderlyingSink<T = any> {
   start?: (controller: WritableStreamDefaultController) => void;
   write?: (chunk: T, controller: WritableStreamDefaultController) => void;
   close?: () => void;
-  abort?: (reason: any) => void;
-  type?: "bytes";
+  abort?: (reason?: any) => void;
+  /**
+   * Validated only: any non-nullish value throws a `RangeError` ("bytes
+   * streams are not implemented"); leave it undefined.
+   */
+  type?: never;
 }
 
 /** Default writer for a WritableStream. */
@@ -215,13 +235,13 @@ declare class WritableStreamDefaultWriter<T = any> {
   /** Lock the stream and create a writer. */
   constructor(stream: WritableStream<T>);
 
-  /** Write a chunk. */
+  /** Write a chunk (rejects with a `TypeError` on a released writer). */
   write(chunk: T): Promise<void>;
 
-  /** Close the writer (and the stream). */
+  /** Close the writer (and the stream). Rejects with a `TypeError` on a released writer. */
   close(): Promise<void>;
 
-  /** Abort the stream. */
+  /** Abort the stream (rejects with a `TypeError` on a released writer). */
   abort(reason?: any): Promise<void>;
 
   /** Release the lock. */
@@ -271,7 +291,7 @@ interface Transformer<T = any, R = any> {
     controller: TransformStreamDefaultController<R>,
   ) => void;
   flush?: (controller: TransformStreamDefaultController<R>) => void;
-  cancel?: (reason: any) => void;
+  cancel?: (reason?: any) => void;
   readableType?: never;
   writableType?: never;
 }
@@ -299,7 +319,12 @@ declare class TransformStreamDefaultController<R = any> {
 
 /** WhatWG QueuingStrategy — determines how chunks are counted for backpressure. */
 interface QueuingStrategy<T = any> {
+  /**
+   * Backpressure threshold. A negative or `NaN` value throws a `RangeError`;
+   * omitted means the stream's default (1 for the stream constructors).
+   */
   highWaterMark?: number;
+  /** Chunk sizer; a present but non-callable value throws a `TypeError`. */
   size?: (chunk: T) => number;
 }
 

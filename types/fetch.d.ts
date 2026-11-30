@@ -1,13 +1,17 @@
 // Type declarations for the zuqe-whatwg fetch API.
 //
-// These declarations match the implementation in `src/fetch/mod.rs`.
+// These declarations match the implementation in `src/fetch/` (the public
+// surface is installed by `src/fetch/fetch.rs`).
 
 // ---------------------------------------------------------------------------
 // WHATWG Fetch — Headers / Request / Response / fetch
 // ---------------------------------------------------------------------------
 
-/** A header name/value pair. */
-type HeadersInit = Headers | Record<string, string> | Array<[string, string]>;
+/** A header name/value pair, or any iterable of such pairs. */
+type HeadersInit =
+  | Headers
+  | Record<string, string>
+  | Iterable<[string, string]>;
 
 /**
  * Request/response body source: a string, a binary buffer, a `Blob`, a
@@ -25,15 +29,20 @@ type BodyInit =
   | URLSearchParams
   | ReadableStream<Uint8Array>;
 
-/** Fetch input: a `Request` object or a URL string. */
-type RequestInfo = Request | string;
+/**
+ * Fetch input: a `Request` object, a URL string, or (runtime extension) any
+ * object with a `href` property such as a `URL` instance.
+ */
+type RequestInfo = Request | string | { href: string };
 
 /**
  * WHATWG Fetch `Headers` class (per the Fetch Standard).
  *
  * Throws `TypeError` on an invalid header name (must be a token) or value
  * (no control characters). `set`/`append` strip leading/trailing whitespace
- * from the value.
+ * from the value. The constructor accepts an iterable of `[name, value]` pairs
+ * (each exactly two elements), a record, another `Headers`, or `undefined`
+ * (`null` throws).
  */
 declare class Headers {
   /** Construct from name/value pairs, a record, or another Headers. */
@@ -52,12 +61,12 @@ declare class Headers {
   forEach(
     callback: (value: string, key: string, parent: Headers) => void,
   ): void;
-  /** Returns an array of header names. */
-  keys(): string[];
-  /** Returns an array of header values. */
-  values(): string[];
-  /** Returns an array of [name, value] pairs. */
-  entries(): Array<[string, string]>;
+  /** Returns an iterator over header names (`Headers Iterator`). */
+  keys(): IterableIterator<string>;
+  /** Returns an iterator over header values (`Headers Iterator`). */
+  values(): IterableIterator<string>;
+  /** Returns an iterator over [name, value] pairs (`Headers Iterator`). */
+  entries(): IterableIterator<[string, string]>;
   /**
    * Returns every `Set-Cookie` value as a separate array element.
    *
@@ -76,38 +85,70 @@ interface RequestInit {
   method?: string;
   /** Request headers. */
   headers?: HeadersInit;
-  /** Request body (string or TypedArray). */
+  /**
+   * Request body (string, BufferSource, Blob, FormData, URLSearchParams, or a
+   * byte stream). A `GET`/`HEAD` request with a body throws; a `ReadableStream`
+   * body requires `duplex: "half"` and must be unlocked, and is rejected with
+   * `keepalive: true`.
+   */
   body?: BodyInit;
   /** Redirect mode: "follow" | "error" | "manual". Default "follow". */
   redirect?: "follow" | "error" | "manual";
   /** AbortSignal to cancel the request. */
   signal?: AbortSignal;
   /**
-   * Body duplex mode. Only `"half"` is accepted; required when `body` is a
-   * `ReadableStream`, rejected otherwise.
+   * Body duplex mode. `"half"` is the only accepted value. `new Request()`
+   * rejects any other value outright; `fetch()` requires it when `body` is a
+   * `ReadableStream`.
    */
   duplex?: "half";
   /** Aike extension: timeout in seconds (>0 overrides the 30s default). */
   timeout?: number;
-  /** Request mode (structural only): "cors" | "no-cors" | "same-origin" | "navigate". */
-  mode?: string;
   /**
-   * Credentials mode: "omit" | "same-origin" | "include". Default "include".
+   * Request mode: "same-origin" | "no-cors" | "cors" | "websocket". Default
+   * "cors". "navigate" is rejected at construction (it is never constructible).
+   */
+  mode?: "same-origin" | "no-cors" | "cors" | "websocket";
+  /**
+   * Credentials mode: "omit" | "same-origin" | "include". Default "same-origin".
    *
-   * Aike default (no `fetch_cors` feature): "same-origin" also behaves as
+   * Without the `fetch_cors_cookie` feature "same-origin" also behaves as
    * "include", as there is no client origin to scope cookies to.
    */
   credentials?: "omit" | "same-origin" | "include";
-  /** Cache mode (structural only). */
-  cache?: string;
-  /** Referrer URL, or "about:client" for none. */
+  /**
+   * Cache mode: "default" | "no-store" | "reload" | "no-cache" |
+   * "force-cache" | "only-if-cached". Default "default".
+   * "only-if-cached" additionally requires `mode: "same-origin"`.
+   */
+  cache?:
+    | "default"
+    | "no-store"
+    | "reload"
+    | "no-cache"
+    | "force-cache"
+    | "only-if-cached";
+  /** Referrer URL, or "about:client" for none. Default "about:client". */
   referrer?: string;
-  /** Referrer policy (structural only). */
+  /**
+   * Referrer policy. Default `""`. Validated against the Fetch set:
+   * "" | "no-referrer" | "no-referrer-when-downgrade" | "same-origin" |
+   * "origin" | "strict-origin" | "origin-when-cross-origin" |
+   * "strict-origin-when-cross-origin" | "unsafe-url".
+   */
   referrerPolicy?: string;
   /** Subresource integrity metadata (structural only). */
   integrity?: string;
-  /** Keep-alive flag. */
+  /** Keep-alive flag. Validated but carries no network-lifetime guarantee. */
   keepalive?: boolean;
+  /** Request priority: "high" | "low" | "auto". Validated; used only as a hint. */
+  priority?: "high" | "low" | "auto";
+  /** Forbidden legacy option: only `null` is allowed. */
+  window?: null;
+  /** Whether the request is a reload navigation (structural flag). */
+  isReloadNavigation?: boolean;
+  /** Whether the request is a history navigation (structural flag). */
+  isHistoryNavigation?: boolean;
 }
 
 /**
@@ -121,15 +162,15 @@ declare class Request {
   readonly url: string;
   /** Request destination (always ""). */
   readonly destination: string;
-  /** Referrer URL. */
+  /** Referrer URL resolved/validated against the Fetch rules; "about:client" by default. */
   readonly referrer: string;
-  /** Referrer policy. */
+  /** Referrer policy: `""` or one of the Fetch values listed on {@link RequestInit.referrerPolicy}. */
   readonly referrerPolicy: string;
-  /** Request mode. Default "cors"; not enforced without `fetch_cors`. */
+  /** Request mode. One of the `RequestInit.mode` values; default "cors". */
   readonly mode: string;
   /** Credentials mode, as given. See {@link RequestInit.credentials}. */
   readonly credentials: string;
-  /** Cache mode. */
+  /** Cache mode: `"default" | "no-store" | "reload" | "no-cache" | "force-cache" | "only-if-cached"`. */
   readonly cache: string;
   /** Redirect mode. */
   readonly redirect: "follow" | "error" | "manual";
@@ -143,11 +184,11 @@ declare class Request {
   readonly headers: Headers;
   /** Whether the body has been consumed. */
   readonly bodyUsed: boolean;
-  /** Body duplex mode (empty string unless set to "half"). */
-  readonly duplex: string;
-  /** Whether this is a reload navigation request. Always false here. */
+  /** Body duplex mode. Always `"half"`: any other value is rejected at construction. */
+  readonly duplex: "half";
+  /** Whether this is a reload navigation request. `RequestInit.isReloadNavigation`, default false. */
   readonly isReloadNavigation: boolean;
-  /** Whether this is a history navigation request. Always false here. */
+  /** Whether this is a history navigation request. `RequestInit.isHistoryNavigation`, default false. */
   readonly isHistoryNavigation: boolean;
   /** ReadableStream over request body chunks, or null if none. */
   readonly body: ReadableStream<Uint8Array> | null;
@@ -173,11 +214,17 @@ declare class Request {
  * WHATWG Fetch `Response` class (strict spec subset, no aike extensions).
  */
 declare class Response {
+  /**
+   * @param body - Response body (null/undefined for a null body). 204/205/304
+   *   reject a body with a `TypeError`; a stream body must be unlocked.
+   * @param init - `status` must be 200–599 (else `RangeError`; 204/205/304 may
+   *   not carry a body), `statusText` must be a valid reason phrase.
+   */
   constructor(
     body?: BodyInit,
     init?: { status?: number; statusText?: string; headers?: HeadersInit },
   );
-  /** Response type: "default" | "basic" | "error" | "opaqueredirect". */
+  /** Response type: "basic" | "cors" | "default" | "error" | "opaque" | "opaqueredirect". */
   readonly type: string;
   /** Response URL. */
   readonly url: string;
@@ -214,9 +261,10 @@ declare class Response {
   /** Returns a network-error response (type "error", null body). */
   static error(): Response;
   /**
-   * Returns a redirect response (status 301/302/303/307/308) with a Location header.
-   * @param url - Redirect target.
-   * @param status - Redirect status; defaults to 302.
+   * Returns a redirect response with a Location header.
+   * @param url - Redirect target (resolved against the module base URL when relative).
+   * @param status - One of 301, 302, 303, 307 or 308; defaults to 302. Any other
+   *   value throws a `RangeError`; an unresolvable url throws a `TypeError`.
    */
   static redirect(url: string, status?: number): Response;
   /** Returns a JSON response with Content-Type: application/json. */
@@ -229,8 +277,12 @@ declare class Response {
 /**
  * Fetch a resource. Resolves to a `Response` once response headers arrive.
  *
- * If the request is aborted via `init.signal`, the returned Promise rejects
- * with a `TypeError` whose `name` is "AbortError".
+ * `fetch()` never throws synchronously: request-construction errors (bad URL,
+ * invalid `RequestInit` value, invalid header) reject the promise. If the
+ * request is aborted via `init.signal`, the promise rejects with the signal's
+ * `reason` (a `DOMException` named `"AbortError"` by default). Network/timeout
+ * failures reject with a `TypeError` carrying an extra `code` member
+ * (`"timeout" | "connect" | "dns" | "tls" | "redirect" | "integrity" | "other"`).
  *
  * @param input - A `Request` object or a URL string.
  * @param init - Optional `RequestInit`.

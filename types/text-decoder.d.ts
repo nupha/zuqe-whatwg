@@ -18,7 +18,11 @@ interface TextDecodeOptions {
 
 /**
  * Decode text from binary data.
- * Supported encodings: utf-8, utf-16le, utf-16be, iso-8859-1 (latin1).
+ *
+ * Supported labels (case-insensitive, not the full WHATWG alias table):
+ * `"utf-8"`/`"utf8"`, `"utf-16le"`/`"utf16le"`,
+ * `"utf-16be"`/`"utf16be"`, `"iso-8859-1"`/`"iso8859-1"`/`"latin1"`.
+ * Any other label throws a `RangeError`.
  */
 declare class TextDecoder {
   constructor(label?: string, options?: TextDecoderOptions);
@@ -30,8 +34,10 @@ declare class TextDecoder {
   readonly ignoreBOM: boolean;
   /**
    * Decode input bytes to a string.
-   * @param input - Uint8Array or ArrayBuffer to decode.
-   * @param options - Streaming and fatal options.
+   * @param input - Uint8Array or ArrayBuffer to decode (other TypedArrays and
+   *   DataView are accepted at runtime; a string is returned unchanged).
+   * @param options - `stream` keeps trailing state for the next call; `fatal`
+   *   overrides the constructor flag for this call.
    */
   decode(input?: Uint8Array | ArrayBuffer, options?: TextDecodeOptions): string;
 }

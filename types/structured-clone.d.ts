@@ -9,6 +9,9 @@
  * promises, WeakMap/WeakSet and other non-serializable objects throw a
  * `DataCloneError` DOMException. `options.transfer` transfers (detaches) the
  * listed ArrayBuffers instead of cloning them.
+ *
+ * A `SharedArrayBuffer` (and anything else not listed above) is rejected with
+ * a `DataCloneError`; only non-shared `ArrayBuffer`s are transferable.
  */
 declare function structuredClone<T>(
   value: T,
