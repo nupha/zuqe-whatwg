@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crossbeam::channel::TryRecvError;
+use zuqe::channel::TryRecvError;
 use zuqe::{
     CallContext, Callback, ClassCtorDef, ErrorKind, Exception, FieldDef, GcBind, JSResult, JSValue,
     JobGcTrace, JobState, NativeObject, Object, ScopedContext, WriteBarrier,
@@ -1408,7 +1408,7 @@ impl JobGcTrace for TextStreamRoots {
 }
 
 impl JSReadableStream {
-    /// Create a `ReadableStream` backed by a `crossbeam::Receiver<Result<Vec<u8>, String>>`.
+    /// Create a `ReadableStream` backed by a [`zuqe::WakeReceiver<Result<Vec<u8>, String>>`].
     ///
     /// Uses a background microtask (queue_job) to poll the channel and push
     /// chunks into the stream's controller. A `Ok(bytes)` item enqueues a chunk;

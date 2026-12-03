@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crossbeam::channel::TryRecvError;
+use zuqe::channel::TryRecvError;
 use zuqe::{
     Exception, JSResult, JSValue, JobGcTrace, JobState, ScopedContext,
     builtins::{
