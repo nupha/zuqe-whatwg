@@ -11,15 +11,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use zuqe::channel::TryRecvError;
 use zuqe::{
     Exception, JSResult, JSValue, JobGcTrace, JobState, ScopedContext,
     builtins::{
         array_buffer::ArrayBuffer,
         json::JSON,
-        promise::{Promise, PromiseResultSlot},
+        promise::{Promise, PromiseKeepAlive, PromiseResultSlot},
         typed_array::TypedArray,
     },
+    channel::TryRecvError,
     gc_lite::{GcTrace, GcTraceCtx},
 };
 
@@ -182,7 +182,7 @@ pub(crate) fn drain_body(
     blob_type: String,
     signal: Option<JSValue>,
 ) -> JSResult {
-    let result_slot = PromiseResultSlot::<Result<Vec<u8>, String>>::new();
+    let result_slot = PromiseResultSlot::<Result<Vec<u8>, String>>::new(ctx);
     // Carries a JS rejection value alongside the (Send-only) slot, so a stream
     // error can be rethrown as the original object rather than a copied string.
     let raw_err: Rc<RefCell<Option<JSValue>>> = Rc::new(RefCell::new(None));
@@ -194,8 +194,11 @@ pub(crate) fn drain_body(
     let network_err = Rc::new(Cell::new(false));
     let network_err_slot = network_err.clone();
     let network_err_job = network_err.clone();
-    let promise =
-        Promise::create_with_result_slot(ctx, result_slot.clone(), move |cx, data| -> JSResult {
+    let promise = Promise::create_with_result_slot(
+        ctx,
+        result_slot.clone(),
+        PromiseKeepAlive::Always,
+        move |cx, data| -> JSResult {
             let buf = data.map_err(|e| {
                 // An abort cancels the transfer, which surfaces as a transport
                 // error; the promise must reject with the signal's reason
@@ -255,7 +258,8 @@ pub(crate) fn drain_body(
                 }
                 _ => unreachable!(),
             }
-        })?;
+        },
+    )?;
 
     match source {
         BodySource::Synthetic(buf) => {

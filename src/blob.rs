@@ -12,7 +12,11 @@ use std::{ptr::null_mut, sync::Arc};
 
 use zuqe::{
     CallContext, ClassCtorDef, FieldDef, JSResult, JSValue, ScopedContext,
-    builtins::{array_buffer::ArrayBuffer, promise::Promise, typed_array::TypedArray},
+    builtins::{
+        array_buffer::ArrayBuffer,
+        promise::{Promise, PromiseKeepAlive},
+        typed_array::TypedArray,
+    },
     def_native_object,
 };
 
@@ -298,8 +302,10 @@ fn js_blob_consume(ctx: &mut ScopedContext, cc: CallContext, as_type: BlobConsum
         .map(|p| p.bytes.clone())
         .ok_or_else(|| ctx.throw_type_error("Blob consumer called on non-Blob"))?;
 
-    let (promise, tx) =
-        Promise::create_with_channel::<Result<(), String>>(ctx, move |cx, _| -> JSResult {
+    let (promise, tx) = Promise::create_with_channel::<Result<(), String>>(
+        ctx,
+        PromiseKeepAlive::Always,
+        move |cx, _| -> JSResult {
             let buf: Vec<u8> = bytes.to_vec();
             match as_type {
                 // `arrayBuffer()` returns a real ArrayBuffer; `bytes()` a Uint8Array.
@@ -319,7 +325,8 @@ fn js_blob_consume(ctx: &mut ScopedContext, cc: CallContext, as_type: BlobConsum
                         .map(JSValue::make_string)
                 }
             }
-        })?;
+        },
+    )?;
 
     let _ = tx.send(Ok(()));
     Ok(promise.into())

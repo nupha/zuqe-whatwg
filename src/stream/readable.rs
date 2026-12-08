@@ -13,7 +13,7 @@ use zuqe::{
     JobGcTrace, JobState, NativeObject, Object, ScopedContext, WriteBarrier,
     builtins::{
         iterator::{AsyncIterableIterator, AsyncIteratorFetcher, IterFetchStatus},
-        promise::Promise,
+        promise::{Promise, PromiseState},
         typed_array::TypedArray,
     },
     def_native_object,
@@ -1192,7 +1192,7 @@ fn create_stream_async_iterator(
             let cached = self.cached_promise.borrow_mut().take();
             if let Some(promise) = cached {
                 match promise.state() {
-                    zuqe::builtins::promise::PromiseState::Fulfilled => {
+                    PromiseState::Fulfilled => {
                         let result = promise.result();
                         if let Ok(done_val) = result.get_property_str(ctx, "done")
                             && done_val.to_bool()?
@@ -1208,7 +1208,7 @@ fn create_stream_async_iterator(
                         }
                         return Ok(IterFetchStatus::Value(result));
                     }
-                    zuqe::builtins::promise::PromiseState::Rejected => {
+                    PromiseState::Rejected => {
                         // Reject with the stream's real error, not a generic
                         // wrapper, and finish the iterator: a later next()
                         // returns {done: true}.
@@ -1218,7 +1218,7 @@ fn create_stream_async_iterator(
                         ctx.throw(Exception::Error(reason));
                         return Err(-1);
                     }
-                    zuqe::builtins::promise::PromiseState::Pending => {
+                    PromiseState::Pending => {
                         // Still pending — put it back and wait. Borrow is now
                         // released (promise is owned locally), so this is safe.
                         *self.cached_promise.borrow_mut() = Some(promise);
@@ -1236,7 +1236,7 @@ fn create_stream_async_iterator(
 
             let promise = p.read(ctx, None, 1)?;
             match promise.state() {
-                zuqe::builtins::promise::PromiseState::Fulfilled => {
+                PromiseState::Fulfilled => {
                     let result = promise.result();
                     if let Ok(done_val) = result.get_property_str(ctx, "done")
                         && done_val.to_bool()?
@@ -1249,14 +1249,14 @@ fn create_stream_async_iterator(
                     }
                     Ok(IterFetchStatus::Value(result))
                 }
-                zuqe::builtins::promise::PromiseState::Rejected => {
+                PromiseState::Rejected => {
                     let reason = promise.result();
                     self.closed.set(true);
                     self.release_lock(ctx);
                     ctx.throw(Exception::Error(reason));
                     Err(-1)
                 }
-                zuqe::builtins::promise::PromiseState::Pending => {
+                PromiseState::Pending => {
                     // Cache the pending promise and wait for enqueue() to resolve it
                     *self.cached_promise.borrow_mut() = Some(promise);
                     Ok(IterFetchStatus::Wait)
@@ -1323,7 +1323,7 @@ fn create_stream_async_iterator(
             // right away so a next() issued in the same tick (which resolves
             // immediately on a completed iterator) settles after return()
             // (WPT: "next() resolves after return()").
-            if cancel_promise.state() == zuqe::builtins::promise::PromiseState::Fulfilled {
+            if cancel_promise.state() == PromiseState::Fulfilled {
                 output.resolve(ctx, result);
                 return Ok(Some(output));
             }

@@ -6,7 +6,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use zuqe::{
     CallContext, Callback, Exception, JSResult, JSValue, JobState, NativeObject, Object,
     ScopedContext,
-    builtins::promise::{Promise, PromiseResultSlot},
+    builtins::promise::{Promise, PromiseKeepAlive, PromiseResultSlot},
 };
 
 // The HTTP response cache, compiled in only with the `fetch_cache` feature;
@@ -589,7 +589,7 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         }
     }
 
-    let result_slot = PromiseResultSlot::<Result<TransportResponse, FetchError>>::new();
+    let result_slot = PromiseResultSlot::<Result<TransportResponse, FetchError>>::new(ctx);
     // Look up cached validators before issuing the request so the conditional
     // headers ride on the outgoing request and the `cache_driven` flag (copied
     // into the response closure below) reflects *our* revalidation.
@@ -847,6 +847,7 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let promise = Promise::create_with_result_slot(
         ctx,
         result_slot.clone(),
+        PromiseKeepAlive::Always,
         move |cx, data| -> JSResult {
             // Release the GC root now and keep the signal in a local for the
             // abort-reason path below. The convert closure runs exactly once
@@ -1389,7 +1390,7 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             let mut s = JSReadableStream::try_from(sv)
                 .map_err(|_| ctx.throw_type_error("body is not a ReadableStream"))?;
 
-            let drain_slot = PromiseResultSlot::<Result<Vec<u8>, String>>::new();
+            let drain_slot = PromiseResultSlot::<Result<Vec<u8>, String>>::new(ctx);
             let raw_err = Rc::new(RefCell::new(None::<JSValue>));
             let reader = s.acquire_reader(ctx)?;
             reader.drain(
