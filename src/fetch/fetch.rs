@@ -4,9 +4,8 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use zuqe::{
-    CallContext, Callback, Exception, JSResult, JSValue, JobState, NativeObject, Object,
-    ScopedContext,
-    builtins::promise::{Promise, PromiseKeepAlive, PromiseResultSlot},
+    CallContext, Callback, Exception, JSResult, JSValue, NativeObject, Object, ScopedContext,
+    builtins::promise::{Promise, PromiseKeepAlive},
 };
 
 // The HTTP response cache, compiled in only with the `fetch_cache` feature;
@@ -589,7 +588,6 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         }
     }
 
-    let result_slot = PromiseResultSlot::<Result<TransportResponse, FetchError>>::new(ctx);
     // Look up cached validators before issuing the request so the conditional
     // headers ride on the outgoing request and the `cache_driven` flag (copied
     // into the response closure below) reflects *our* revalidation.
@@ -844,11 +842,11 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         None => 0,
     };
 
-    let promise = Promise::create_with_result_slot(
+    let (promise, result_slot) = Promise::create_with_result_slot(
         ctx,
-        result_slot.clone(),
         PromiseKeepAlive::Always,
-        move |cx, data| -> JSResult {
+        Vec::new(),
+        move |cx, data: Result<TransportResponse, FetchError>| -> JSResult {
             // Release the GC root now and keep the signal in a local for the
             // abort-reason path below. The convert closure runs exactly once
             // (on commit), so this mirrors the previous Drop guard while
@@ -1390,30 +1388,21 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             let mut s = JSReadableStream::try_from(sv)
                 .map_err(|_| ctx.throw_type_error("body is not a ReadableStream"))?;
 
-            let drain_slot = PromiseResultSlot::<Result<Vec<u8>, String>>::new(ctx);
             let raw_err = Rc::new(RefCell::new(None::<JSValue>));
-            let reader = s.acquire_reader(ctx)?;
-            reader.drain(
-                ctx,
-                drain_slot.clone(),
-                raw_err.clone(),
-                BODY_TIMEOUT,
-                signal_val,
-            )?;
 
-            // The job may run over several turns, so the request and the
+            // The drain may run over several turns, so the request and the
             // one-shot dispatcher are parked in cells and taken on the turn
-            // that actually dispatches.
+            // that actually dispatches. The slot's polling job (created by
+            // `create_with_result_slot`) runs the dispatch in `convert`.
             let req = RefCell::new(Some(req));
             let spawn_request = RefCell::new(Some(spawn_request));
             let fail_slot = result_slot.clone();
 
-            ctx.queue_job(
-                move |_cx| {
-                    let Some(bytes) = drain_slot.try_take() else {
-                        return Ok(JobState::Block);
-                    };
-
+            let (_, drain_slot) = Promise::create_with_result_slot::<Result<Vec<u8>, String>>(
+                ctx,
+                PromiseKeepAlive::Always,
+                Vec::new(),
+                move |_cx, bytes| {
                     match bytes {
                         Ok(b) => {
                             let Some(mut req) = req.take() else {
@@ -1421,7 +1410,7 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
                                     code: "body",
                                     message: "request failed: stream drain job ran twice".into(),
                                 })));
-                                return Ok(JobState::Done);
+                                return Ok(JSValue::UNDEFINED);
                             };
                             set_content_length(&mut req.headers, b.len());
                             req.body = Some(b);
@@ -1431,7 +1420,7 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
                                     code: "body",
                                     message: "request failed: dispatcher already used".into(),
                                 })));
-                                return Ok(JobState::Done);
+                                return Ok(JSValue::UNDEFINED);
                             };
                             spawn(req);
                         }
@@ -1444,11 +1433,12 @@ fn fetch_impl(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
                             })));
                         }
                     }
-
-                    Ok(JobState::Done)
+                    Ok(JSValue::UNDEFINED)
                 },
-                (),
-            );
+            )?;
+
+            let reader = s.acquire_reader(ctx)?;
+            reader.drain(ctx, drain_slot, raw_err, BODY_TIMEOUT, signal_val)?;
         }
     }
 

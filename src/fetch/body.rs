@@ -16,7 +16,7 @@ use zuqe::{
     builtins::{
         array_buffer::ArrayBuffer,
         json::JSON,
-        promise::{Promise, PromiseKeepAlive, PromiseResultSlot},
+        promise::{Promise, PromiseKeepAlive},
         typed_array::TypedArray,
     },
     channel::TryRecvError,
@@ -182,7 +182,6 @@ pub(crate) fn drain_body(
     blob_type: String,
     signal: Option<JSValue>,
 ) -> JSResult {
-    let result_slot = PromiseResultSlot::<Result<Vec<u8>, String>>::new(ctx);
     // Carries a JS rejection value alongside the (Send-only) slot, so a stream
     // error can be rethrown as the original object rather than a copied string.
     let raw_err: Rc<RefCell<Option<JSValue>>> = Rc::new(RefCell::new(None));
@@ -194,11 +193,11 @@ pub(crate) fn drain_body(
     let network_err = Rc::new(Cell::new(false));
     let network_err_slot = network_err.clone();
     let network_err_job = network_err.clone();
-    let promise = Promise::create_with_result_slot(
+    let (promise, result_slot) = Promise::create_with_result_slot(
         ctx,
-        result_slot.clone(),
         PromiseKeepAlive::Always,
-        move |cx, data| -> JSResult {
+        Vec::new(),
+        move |cx, data: Result<Vec<u8>, String>| -> JSResult {
             let buf = data.map_err(|e| {
                 // An abort cancels the transfer, which surfaces as a transport
                 // error; the promise must reject with the signal's reason
