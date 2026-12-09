@@ -140,8 +140,6 @@ impl WriterPayload {
     }
 }
 
-
-
 const WRITER_PROTO: &[FieldDef] = &[
     FieldDef::FUNC_ENUM("write", 1, js_writer_write, 0),
     FieldDef::FUNC_ENUM("close", 0, js_writer_close, 0),

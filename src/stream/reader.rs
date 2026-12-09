@@ -711,10 +711,10 @@ struct ReaderDrainRoots {
 }
 
 impl JobGcTrace for ReaderDrainRoots {
-    fn job_trace_values(&self, gcx: &mut GcTraceCtx) {
+    fn job_gc_trace(&self, gcx: &mut GcTraceCtx) {
         self.reader.trace(gcx);
         if let Some(p) = *self.pending.borrow() {
-            JSValue::from(p).trace(gcx);
+            p.trace(gcx);
         }
         if let Some(ref v) = *self.raw_err.borrow() {
             v.trace(gcx);

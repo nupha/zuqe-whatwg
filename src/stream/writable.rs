@@ -1043,8 +1043,6 @@ impl WritableStreamPayload {
     }
 }
 
-
-
 // flush fulfilled: close the readable side of the transform stream and mark
 // the writable stream closed, per spec (close after flush resolves).
 fn flush_close_ok(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {

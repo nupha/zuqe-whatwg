@@ -5,10 +5,7 @@
 
 use zuqe::{
     CallContext, ClassCtorDef, FieldDef, GcBind, JSResult, JSValue, NativeObject, ScopedContext,
-    WriteBarrier,
-    builtins::promise::Promise,
-    def_native_object,
-    gc_lite::GcTrace,
+    WriteBarrier, builtins::promise::Promise, def_native_object, gc_lite::GcTrace,
 };
 
 use crate::stream::{

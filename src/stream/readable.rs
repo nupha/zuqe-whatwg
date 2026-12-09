@@ -1402,7 +1402,7 @@ struct TextStreamRoots {
 }
 
 impl JobGcTrace for TextStreamRoots {
-    fn job_trace_values(&self, gcx: &mut GcTraceCtx) {
+    fn job_gc_trace(&self, gcx: &mut GcTraceCtx) {
         JSValue::from(self.ctrl).trace(gcx);
     }
 }

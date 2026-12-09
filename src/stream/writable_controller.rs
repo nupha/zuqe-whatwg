@@ -6,8 +6,7 @@
 
 use zuqe::{
     CallContext, ClassCtorDef, FieldDef, GcBind, JSResult, JSValue, ScopedContext, WriteBarrier,
-    def_native_object,
-    gc_lite::GcTrace,
+    def_native_object, gc_lite::GcTrace,
 };
 
 use crate::{
@@ -76,10 +75,12 @@ impl WritableControllerPayload {
     /// The controller object's own handle, resolved through the stream's
     /// `controller` back-pointer (set during stream setup).
     fn owner_value(&self) -> Option<JSValue> {
-        self.stream.and_then(|s| {
-            let sv = JSValue::from(s);
-            JSWritableStream::payload_of(&sv).and_then(|sp| sp.controller.get())
-        }).map(JSValue::from)
+        self.stream
+            .and_then(|s| {
+                let sv = JSValue::from(s);
+                JSWritableStream::payload_of(&sv).and_then(|sp| sp.controller.get())
+            })
+            .map(JSValue::from)
     }
 
     /// Lazily create (once) and return this controller's `AbortSignal`.

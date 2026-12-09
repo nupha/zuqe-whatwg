@@ -164,7 +164,7 @@ pub(crate) const BODY_TIMEOUT: Duration = Duration::from_secs(30);
 struct DrainBodyRoots(Option<JSValue>);
 
 impl JobGcTrace for DrainBodyRoots {
-    fn job_trace_values(&self, gcx: &mut GcTraceCtx) {
+    fn job_gc_trace(&self, gcx: &mut GcTraceCtx) {
         if let Some(sig) = self.0.as_ref() {
             sig.trace(gcx);
         }
