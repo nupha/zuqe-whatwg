@@ -1,6 +1,6 @@
 [package]
 name = "zuqe-whatwg"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "WHATWG standard Web API implementations for the zuqe JavaScript engine"
 license = "Apache-2.0"
@@ -18,7 +18,7 @@ name = "wpt_runtime"
 required-features = ["fetch_cors_cookie", "fetch_cache"]
 
 [dependencies]
-zuqe = { version = "0.12.1", features = [
+zuqe = { version = "0.13", features = [
     "gc_generations",
     "crossbeam_channel",
     "serde_json_support",
